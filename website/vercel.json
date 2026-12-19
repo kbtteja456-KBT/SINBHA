@@ -1,8 +1,11 @@
 {
   "cleanUrls": true,
   "rewrites": [
-    { "source": "/download/windows", "destination": "/api/download/windows" },
-    { "source": "/download/android", "destination": "/api/download/android" },
+    { "source": "/download/windows/latest.yml", "destination": "/api/download/windows?platform=windows&file=yml" },
+    { "source": "/download/windows/SINBHA-Setup.exe.blockmap", "destination": "/api/download/windows?platform=windows&file=blockmap" },
+    { "source": "/download/windows/SINBHA-Setup.exe", "destination": "/api/download/windows?platform=windows&file=bin" },
+    { "source": "/download/windows", "destination": "/api/download/windows?platform=windows" },
+    { "source": "/download/android", "destination": "/api/download/android?platform=android" },
     { "source": "/api/latest.json", "destination": "/api/latest" }
   ],
   "headers": [

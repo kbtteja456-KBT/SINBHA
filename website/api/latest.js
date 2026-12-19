@@ -10,7 +10,7 @@ async function fetchRelease(tag) {
   return res.json();
 }
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   try {
     const listRes = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=100`, {
       headers: { 'User-Agent': 'sinbha-website-proxy' },

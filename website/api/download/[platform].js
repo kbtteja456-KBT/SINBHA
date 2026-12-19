@@ -2,9 +2,14 @@
 // from your own website domain so users & apps never visit GitHub directly.
 const REPO = 'kbtteja456-KBT/sinbha-releases';
 
-export default async function handler(req, res) {
-  const platform = String(req.query.platform || '').toLowerCase();
-  const fileKind = String(req.query.file || 'bin').toLowerCase();
+module.exports = async function handler(req, res) {
+  const urlPath = String(req.url || '').split('?')[0].toLowerCase();
+  let platform = String(req.query?.platform || '').toLowerCase();
+  if (!platform) {
+    if (urlPath.includes('windows')) platform = 'windows';
+    else if (urlPath.includes('android')) platform = 'android';
+  }
+  const fileKind = String(req.query?.file || (urlPath.endsWith('latest.yml') ? 'yml' : urlPath.endsWith('.blockmap') ? 'blockmap' : 'bin')).toLowerCase();
   if (!['windows', 'android'].includes(platform)) {
     return res.status(400).json({ error: 'Platform must be windows or android.' });
   }
