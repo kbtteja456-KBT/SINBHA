@@ -2960,13 +2960,7 @@ async def health_check():
     Requirement 2 & 7: Production health check and monitoring endpoint.
     Used by Render zero-downtime deploys and 15-minute keep-alive cron jobs.
     """
-    db_connected = False
-    try:
-        with db.get_db_session() as session:
-            session.execute(db.select(1))
-            db_connected = True
-    except Exception:
-        db_connected = False
+    db_connected = db.ping_database()
 
     global_ai_count = db.get_global_today_message_count()
     global_ai_cap = get_daily_global_ai_limit()

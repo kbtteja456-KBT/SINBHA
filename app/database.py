@@ -57,11 +57,14 @@ def verify_password(hash_str: str, password: str) -> bool:
 
 # ----------------- Database URL & Connection Setup -----------------
 
+def is_mongodb_url(url: str) -> bool:
+    u = (url or "").strip().lower()
+    return u.startswith("mongodb://") or u.startswith("mongodb+srv://")
+
 def get_database_url() -> str:
     """
     Reads DATABASE_URL from environment or fallback to SQLite.
-    Normalizes PostgreSQL URLs to use modern psycopg (psycopg3).
-    Requirement 11: Enforces SSL on PostgreSQL connections.
+    Supports MongoDB Atlas (mongodb+srv:// / mongodb://), PostgreSQL, and local SQLite.
     """
     url = os.getenv("DATABASE_URL", "").strip()
     is_production = os.getenv("ENV", "development").lower() == "production"
@@ -72,8 +75,11 @@ def get_database_url() -> str:
         db_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sinbha.db")
         return f"sqlite:///{db_path}"
 
+    if is_mongodb_url(url):
+        return url
+
     if is_production and url.startswith("sqlite"):
-        raise RuntimeError("CRITICAL: SQLite is forbidden in production. PostgreSQL with SSL is required!")
+        raise RuntimeError("CRITICAL: SQLite is forbidden in production. MongoDB Atlas or PostgreSQL with SSL is required!")
 
     # Normalize url prefixes for SQLAlchemy 2.0
     if url.startswith("postgres://"):
@@ -89,10 +95,13 @@ def get_database_url() -> str:
     return url
 
 DATABASE_URL = get_database_url()
-is_sqlite = DATABASE_URL.startswith("sqlite")
+is_mongodb = is_mongodb_url(DATABASE_URL)
+is_sqlite = (not is_mongodb) and DATABASE_URL.startswith("sqlite")
 
 def create_app_engine(db_url: str):
     """Creates SQLAlchemy 2.0 engine with connection pooling."""
+    if is_mongodb_url(db_url):
+        return None
     if db_url.startswith("sqlite"):
         return create_engine(
             db_url,
@@ -110,11 +119,17 @@ def create_app_engine(db_url: str):
         )
 
 engine = create_app_engine(DATABASE_URL)
-SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, class_=OrmSession)
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, class_=OrmSession) if engine is not None else None
+
+if is_mongodb:
+    from app import mongo_database as _mongo_db
+    _mongo_db.configure_mongo(DATABASE_URL)
 
 @contextmanager
 def get_db_session():
     """Context manager for SQLAlchemy transactions."""
+    if is_mongodb:
+        raise RuntimeError("get_db_session() is only available for SQL backends. Use app.database repository helpers for MongoDB.")
     session = SessionLocal()
     try:
         yield session
@@ -127,7 +142,7 @@ def get_db_session():
 
 def set_engine_url(new_url: str):
     """Dynamically reconfigures engine (used for testing or switching DBs)."""
-    global engine, SessionLocal, DATABASE_URL, is_sqlite
+    global engine, SessionLocal, DATABASE_URL, is_sqlite, is_mongodb
     from app.security import is_production_database_url
     if is_production_database_url(new_url) and ("pytest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST")):
         raise RuntimeError(
@@ -135,12 +150,25 @@ def set_engine_url(new_url: str):
             "Tests must run on an isolated SQLite database or dedicated dev branch."
         )
     DATABASE_URL = new_url
-    is_sqlite = DATABASE_URL.startswith("sqlite")
-    engine = create_app_engine(new_url)
-    SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, class_=OrmSession)
+    is_mongodb = is_mongodb_url(new_url)
+    is_sqlite = (not is_mongodb) and DATABASE_URL.startswith("sqlite")
+    if is_mongodb:
+        from app import mongo_database as _mongo_db
+        _mongo_db.configure_mongo(new_url)
+        engine = None
+        SessionLocal = None
+        _apply_mongo_dispatch()
+    else:
+        engine = create_app_engine(new_url)
+        SessionLocal = sessionmaker(bind=engine, expire_on_commit=False, class_=OrmSession)
+        _restore_sql_dispatch()
 
 def init_db():
     """Initializes schema tables and indexes."""
+    if is_mongodb:
+        from app import mongo_database as _mongo_db
+        _mongo_db.init_db()
+        return
     Base.metadata.create_all(bind=engine)
     try:
         with engine.connect() as conn:
@@ -2979,3 +3007,174 @@ def get_device_presence(user_id: int, device_id: str) -> Optional[dict]:
         if not dev:
             return None
         return _device_to_dict(dev)
+
+
+def ping_database() -> bool:
+    """Backend-agnostic database health check (SQLite, PostgreSQL, or MongoDB Atlas)."""
+    try:
+        with get_db_session() as session:
+            session.execute(select(1))
+        return True
+    except Exception:
+        return False
+
+
+def list_device_commands(limit: int = 200) -> List[dict]:
+    """Returns recent device commands across users (backend-agnostic)."""
+    with get_db_session() as session:
+        cmds = session.scalars(select(DeviceCommand).order_by(DeviceCommand.created_at.desc()).limit(limit)).all()
+        return [_device_command_to_dict(c, session) for c in cmds]
+
+
+def get_device_command_by_id(cmd_id: str) -> Optional[dict]:
+    """Retrieves a device command by ID without requiring user_id (backend-agnostic)."""
+    with get_db_session() as session:
+        cmd = session.scalar(select(DeviceCommand).where(DeviceCommand.id == cmd_id))
+        return _device_command_to_dict(cmd, session) if cmd else None
+
+
+def fail_pending_commands_for_user(user_id: int, error: str = "Emergency STOP active") -> int:
+    """Marks all queued/delivered commands for a user as failed (backend-agnostic)."""
+    with get_db_session() as session:
+        res = session.execute(
+            update(DeviceCommand)
+            .where(and_(DeviceCommand.user_id == user_id, DeviceCommand.status.in_(["queued", "delivered"])))
+            .values(status="failed", error=error, updated_at=utc_now())
+        )
+        return int(res.rowcount or 0)
+
+
+def disconnect_user_websockets(user_id: int) -> int:
+    """Marks websocket_connected=False for all devices of a user (backend-agnostic)."""
+    with get_db_session() as session:
+        res = session.execute(
+            update(Device).where(Device.user_id == user_id).values(websocket_connected=False)
+        )
+        return int(res.rowcount or 0)
+
+
+# ----------------- Backend-Agnostic MongoDB Atlas Dispatch -----------------
+
+_DISPATCH_NAMES = [
+    "ping_database",
+    "get_user_count",
+    "check_login_rate_limit",
+    "record_failed_login",
+    "clear_failed_logins",
+    "create_user",
+    "authenticate_user",
+    "create_session",
+    "get_user_by_session",
+    "delete_session",
+    "delete_all_user_sessions",
+    "is_user_verified",
+    "create_email_verification_token",
+    "verify_email_with_token",
+    "create_password_reset_token",
+    "reset_password_with_token",
+    "create_first_device_token",
+    "confirm_first_device_token",
+    "create_device_token",
+    "get_user_by_device_token",
+    "renew_device_token",
+    "revoke_device_token",
+    "revoke_user_device_tokens",
+    "create_device_command_token",
+    "get_user_by_command_token",
+    "renew_device_command_token",
+    "revoke_device_command_token",
+    "revoke_device_command_tokens",
+    "verify_user_password",
+    "change_user_password",
+    "delete_user_account",
+    "export_user_data",
+    "get_user_today_message_count",
+    "get_global_today_message_count",
+    "save_message",
+    "update_message",
+    "update_latest_assistant_message",
+    "get_recent_messages",
+    "get_all_messages",
+    "get_all_facts",
+    "add_fact",
+    "update_fact",
+    "delete_fact",
+    "update_or_add_fact",
+    "set_pending_action",
+    "get_pending_action",
+    "clear_pending_action",
+    "set_pending_proposal",
+    "get_pending_proposal",
+    "cancel_pending_proposal",
+    "confirm_pending_proposal",
+    "set_pending_task_action",
+    "get_pending_task_action",
+    "cancel_pending_task_action",
+    "confirm_pending_task_action",
+    "create_task",
+    "get_all_tasks",
+    "get_task_by_id",
+    "update_task_status",
+    "delete_task",
+    "get_pending_tasks_count",
+    "get_setting",
+    "set_setting",
+    "get_all_settings",
+    "get_user_display_name",
+    "set_emergency_stopped",
+    "get_emergency_stopped",
+    "check_due_reminders",
+    "mark_reminder_fired",
+    "snooze_task",
+    "log_audit",
+    "get_audit_logs",
+    "purge_all_data",
+    "create_or_register_device",
+    "get_user_devices",
+    "get_device_by_id",
+    "approve_device_pairing",
+    "regenerate_pairing_code",
+    "rename_device",
+    "update_device_permissions",
+    "revoke_device",
+    "delete_device",
+    "disconnect_all_devices",
+    "disconnect_user_websockets",
+    "update_device_last_seen",
+    "get_device_settings",
+    "update_device_settings",
+    "get_search_cache",
+    "set_search_cache",
+    "log_search_usage",
+    "count_user_searches_today",
+    "count_global_searches_this_month",
+    "get_active_ai_provider",
+    "set_active_ai_provider",
+    "get_disabled_ai_providers",
+    "set_disabled_ai_providers",
+    "create_device_command",
+    "get_device_command",
+    "get_device_command_by_id",
+    "list_device_commands",
+    "fail_pending_commands_for_user",
+    "update_device_command_status",
+    "get_pending_device_commands",
+    "update_device_presence",
+    "get_device_presence",
+]
+
+_SQL_IMPLS = {name: globals()[name] for name in _DISPATCH_NAMES}
+
+def _apply_mongo_dispatch():
+    from app import mongo_database as _mongo_db
+    g = globals()
+    for name in _DISPATCH_NAMES:
+        g[name] = getattr(_mongo_db, name)
+
+def _restore_sql_dispatch():
+    g = globals()
+    for name, fn in _SQL_IMPLS.items():
+        g[name] = fn
+
+if is_mongodb:
+    _apply_mongo_dispatch()

@@ -247,9 +247,8 @@ class CommandRelayManager:
     def command_lifecycles(self) -> Dict[str, dict]:
         """Backward compatibility for unit tests that inspect active command lifecycles."""
         try:
-            with db.get_db_session() as session:
-                cmds = session.scalars(db.select(db.DeviceCommand).order_by(db.DeviceCommand.created_at.desc())).all()
-                return {c.id: db._device_command_to_dict(c, session) for c in cmds}
+            cmds = db.list_device_commands(limit=200)
+            return {c["id"]: c for c in cmds}
         except Exception:
             return {}
 
@@ -386,11 +385,7 @@ class CommandRelayManager:
         if user_id is not None:
             return db.get_device_command(user_id, cmd_id)
         # Search across database
-        with db.get_db_session() as session:
-            cmd = session.scalar(db.select(db.DeviceCommand).where(db.DeviceCommand.id == cmd_id))
-            if cmd:
-                return db._device_command_to_dict(cmd, session)
-        return None
+        return db.get_device_command_by_id(cmd_id)
 
     async def wait_for_command_completion(
         self,
@@ -613,14 +608,7 @@ class CommandRelayManager:
     def on_emergency_stop(self, user_id: int):
         """Halts all remote commands immediately, marks pending as failed in DB, alerts clients."""
         try:
-            from sqlalchemy import update, and_
-            with db.get_db_session() as session:
-                session.execute(
-                    update(db.DeviceCommand)
-                    .where(and_(db.DeviceCommand.user_id == user_id, db.DeviceCommand.status.in_(["queued", "delivered"])))
-                    .values(status="failed", error="Emergency STOP active", updated_at=db.utc_now())
-                )
-                session.commit()
+            db.fail_pending_commands_for_user(user_id, error="Emergency STOP active")
         except Exception:
             pass
 
@@ -631,14 +619,7 @@ class CommandRelayManager:
         for k in keys_to_disconnect:
             self.active_websockets.pop(k, None)
         try:
-            from sqlalchemy import update
-            with db.get_db_session() as session:
-                session.execute(
-                    update(db.Device)
-                    .where(db.Device.user_id == user_id)
-                    .values(websocket_connected=False)
-                )
-                session.commit()
+            db.disconnect_user_websockets(user_id)
         except Exception:
             pass
 

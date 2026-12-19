@@ -86,12 +86,17 @@ def validate_production_config():
     if not has_valid_groq and not has_valid_gemini and not has_valid_or:
         errors.append("AI API Key is missing. Please configure GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY.")
 
-    # 2. Database URL
+    # 2. Database URL (MongoDB Atlas or PostgreSQL with SSL)
     db_url = os.getenv("DATABASE_URL", "").strip().lower()
     if not db_url:
         errors.append("DATABASE_URL is missing in production.")
     elif db_url.startswith("sqlite"):
-        errors.append("DATABASE_URL cannot be SQLite in production. PostgreSQL is required.")
+        errors.append("DATABASE_URL cannot be SQLite in production. MongoDB Atlas or PostgreSQL is required.")
+    elif db_url.startswith("mongodb+srv://"):
+        pass  # SRV URIs enforce TLS automatically in MongoDB Atlas
+    elif db_url.startswith("mongodb://"):
+        if "tls=true" not in db_url and "ssl=true" not in db_url:
+            errors.append("MongoDB DATABASE_URL must require TLS/SSL (add tls=true).")
     elif "sslmode=" not in db_url:
         errors.append("DATABASE_URL must require SSL (missing sslmode=require parameter).")
 
