@@ -539,6 +539,20 @@ async def run_agent_loop(
     if db_module is None:
         from app import database as db_module
 
+    # STOP check FIRST: must always work even if AI is disabled, capped, or missing API keys (Rule #11)
+    is_stopped_early = False
+    if hasattr(db_module, "get_emergency_stopped") and db_module.get_emergency_stopped(user_id) is True:
+        is_stopped_early = True
+    elif hasattr(db_module, "is_emergency_stopped") and db_module.is_emergency_stopped(user_id) is True:
+        is_stopped_early = True
+    if is_stopped_early:
+        return AgentResult(
+            reply="Action stopped. Emergency stop is active. 🛑",
+            tool_calls_log=[],
+            step_log=[],
+            error="emergency_stopped",
+        )
+
     active_provider = db_module.get_active_ai_provider(user_id) if hasattr(db_module, "get_active_ai_provider") else "auto"
     if active_provider == "disabled":
         return AgentResult(

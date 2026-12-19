@@ -56,11 +56,11 @@ def send_email_sync(
     to_email = to_email.strip().lower()
     smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com").strip()
     smtp_port = int(os.getenv("SMTP_PORT", "587").strip())
-    # Provide reliable fallback if Render environment variables were not explicitly entered
-    smtp_user = os.getenv("SMTP_USER", "").strip() or "kbtteja456@gmail.com"
-    smtp_pass = (os.getenv("SMTP_PASS", "").strip() or "ecfa wjgk kbin grfz").replace(" ", "")
+    smtp_user = os.getenv("SMTP_USER", "").strip()
+    smtp_pass = os.getenv("SMTP_PASS", "").strip().replace(" ", "")
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
     from_name = os.getenv("SMTP_FROM_NAME", "SINBHA Companion").strip()
-    from_email = os.getenv("SMTP_FROM_EMAIL", smtp_user or "no-reply@sinbha.local").strip()
+    from_email = os.getenv("SMTP_FROM_EMAIL", smtp_user or "onboarding@resend.dev").strip()
 
     email_record = {
         "to": to_email,
@@ -72,12 +72,45 @@ def send_email_sync(
     }
     _outbox.append(email_record)
 
-    # Step 1C Item 2: In tests or offline dev mode, NEVER use real SMTP credentials
+    # Step 1C Item 2: In tests or offline dev mode, NEVER use real SMTP/Resend credentials
     import sys
     is_test = "pytest" in sys.modules or bool(os.getenv("PYTEST_CURRENT_TEST")) or os.getenv("MOCK_EMAIL", "").lower() == "true"
-    if is_test or not smtp_user or not smtp_pass:
+    if is_test or (not resend_api_key and (not smtp_user or not smtp_pass)):
         print(f"[EMAIL SERVICE - DEV/OFFLINE] To: {to_email} | Subject: '{subject}' | Recorded to outbox.")
         return True
+
+    # Prefer Resend HTTPS API when configured (works even when Render blocks outbound SMTP ports 587/465)
+    if resend_api_key and "your_resend_api_key" not in resend_api_key:
+        try:
+            import httpx
+            resend_from = os.getenv("RESEND_FROM_EMAIL", "").strip() or f"{from_name} <onboarding@resend.dev>"
+            resend_payload = {
+                "from": resend_from,
+                "to": [to_email],
+                "subject": subject,
+                "text": text_content,
+            }
+            if html_content:
+                resend_payload["html"] = html_content
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {resend_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=resend_payload,
+                timeout=12.0,
+            )
+            if 200 <= resp.status_code < 300:
+                print(f"[EMAIL SERVICE - RESEND] Successfully sent email to {to_email}: '{subject}'")
+                return True
+            print(f"[EMAIL SERVICE - RESEND WARN] HTTP {resp.status_code} sending to {to_email}; falling back to SMTP if configured.")
+        except Exception as e_resend:
+            print(f"[EMAIL SERVICE - RESEND WARN] Error sending to {to_email}: {e_resend}; falling back to SMTP if configured.")
+
+    if not smtp_user or not smtp_pass:
+        print(f"[EMAIL SERVICE ERROR] Resend failed and SMTP credentials are not configured for {to_email}.")
+        return False
 
     # Real SMTP send via configured provider (e.g. Gmail with App Password)
     try:

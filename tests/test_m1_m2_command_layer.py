@@ -111,7 +111,8 @@ async def test_agent_loop_action_receipt_generation():
         handler=mock_handle_settings
     ))
 
-    with patch("app.agent_loop._call_llm_with_tools", side_effect=[mock_llm_response_tool, mock_llm_response_final]):
+    with patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "api_key": "test_key", "model": "openai/gpt-oss-20b", "endpoint": "https://api.groq.com/openai/v1/chat/completions"}), \
+         patch("app.agent_loop._call_llm_with_tools", side_effect=[mock_llm_response_tool, mock_llm_response_final]):
         res: AgentResult = await run_agent_loop(
             user_id=1,
             user_message="open settings in my phone",

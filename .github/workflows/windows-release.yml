@@ -78,6 +78,8 @@ jobs:
           path: |
             dist/SINBHA-Setup.exe
             dist/SINBHA-Setup.exe.sha256
+            dist/latest.yml
+            dist/SINBHA-Setup.exe.blockmap
           retention-days: 14
 
       - name: Publish Release to Public sinbha-releases Repo
@@ -99,5 +101,7 @@ jobs:
           files: |
             dist/SINBHA-Setup.exe
             dist/SINBHA-Setup.exe.sha256
+            dist/latest.yml
+            dist/SINBHA-Setup.exe.blockmap
           draft: false
           prerelease: false

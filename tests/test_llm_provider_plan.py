@@ -150,7 +150,8 @@ async def test_full_failover_when_all_providers_fail():
     Requirement 8: Simulate every provider failing sequentially.
     Ensures agent loop catches all failures and returns a truthful user-facing explanation.
     """
-    with patch("app.agent_loop._call_llm_with_tools") as mock_call:
+    with patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "api_key": "test_key", "model": "openai/gpt-oss-20b", "endpoint": "https://api.groq.com/openai/v1/chat/completions"}), \
+         patch("app.agent_loop._call_llm_with_tools") as mock_call:
         # All calls return 429 rate limit errors
         mock_call.return_value = {
             "success": False,

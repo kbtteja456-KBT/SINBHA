@@ -295,7 +295,8 @@ async function checkDueRemindersLoop() {
     const res = await fetch(url, {
       headers: {
         'Cookie': cookieHeader,
-        'X-Requested-With': 'XMLHttpRequest'
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Client-Version': app.getVersion()
       }
     });
 
@@ -408,7 +409,7 @@ async function sendDesktopHeartbeat(cookieHeader) {
         battery: battery ? battery.percentage : 100,
         is_charging: battery ? battery.isPlugged : true,
         installed_apps: installed,
-        supported_tools: ['open_app', 'open_url', 'open_settings', 'find_installed_app', 'type_text', 'press_keys', 'send_note', 'ring_phone']
+        supported_tools: ['open_app', 'open_url', 'open_settings', 'find_installed_app', 'type_text', 'press_keys', 'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status']
       })
     }).catch(() => {});
   } catch (e) {}
@@ -434,7 +435,8 @@ async function checkPendingDesktopCommandsLoop() {
     const res = await fetch(url, {
       headers: {
         'Cookie': cookieHeader,
-        'X-Requested-With': 'XMLHttpRequest'
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Client-Version': app.getVersion()
       }
     });
 
@@ -452,8 +454,8 @@ async function checkPendingDesktopCommandsLoop() {
             // Report started with client timestamp
             await fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader },
-              body: JSON.stringify({ command_id: cmdId, status: 'started', client_timestamp: timeReceived })
+              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
+              body: JSON.stringify({ command_id: cmdId, device_id: devId, status: 'started', client_timestamp: timeReceived })
             }).catch(() => {});
           }
 
@@ -467,15 +469,73 @@ async function checkPendingDesktopCommandsLoop() {
           } else if (type === 'open_url') {
             handlerName = 'electron:openUrlWithBrowser';
             outcome = await openUrlWithBrowser(payload.url || '', payload.browser || 'default');
-          } else if (type === 'type_input') {
+          } else if (type === 'type_input' || type === 'type_text') {
             handlerName = 'electron:safeTypeInput';
             outcome = await safeTypeInput(payload);
           } else if (type === 'press_keys') {
             handlerName = 'electron:safePressKeys';
             outcome = await safePressKeys(payload.keys || payload);
+          } else if (type === 'find_installed_app') {
+            handlerName = 'electron:findInstalledApp';
+            const q = payload.query || payload.app || payload.name || '';
+            const matches = findInstalledApp(q);
+            outcome = { success: true, status: 'succeeded', query: q, matches };
+          } else if (type === 'send_note') {
+            handlerName = 'electron:sendNote';
+            const title = payload.title || 'Note from Paired Device';
+            const body = payload.text || payload.message || '';
+            if (Notification.isSupported()) {
+              new Notification({ title, body, icon: path.join(__dirname, 'icon.png') }).show();
+              outcome = { success: true, status: 'succeeded', delivered: true, method: 'windows_notification' };
+            } else {
+              outcome = { success: false, status: 'failed', error: 'notifications_unsupported' };
+            }
+          } else if (type === 'ring_phone') {
+            handlerName = 'electron:ringDesktopAlert';
+            if (Notification.isSupported()) {
+              const ringNotif = new Notification({
+                title: '🔔 Ringing Desktop Alert',
+                body: `Remote ring triggered by ${payload.sender_name || cmd.sender_name || 'Paired Companion'}.`,
+                icon: path.join(__dirname, 'icon.png'),
+                urgency: 'critical'
+              });
+              ringNotif.on('click', () => showMainWindow());
+              ringNotif.show();
+              outcome = { success: true, status: 'succeeded', status_detail: 'ringing', method: 'windows_notification' };
+            } else {
+              outcome = { success: false, status: 'failed', error: 'notifications_unsupported' };
+            }
+          } else if (type === 'emergency_stop') {
+            handlerName = 'electron:emergencyStop';
+            remindersPaused = true;
+            isBirdShowingOnOverlay = false;
+            if (overlayWindow && !overlayWindow.isDestroyed()) {
+              overlayWindow.webContents.send('hide-bird');
+            }
+            updateTrayMenu();
+            outcome = { success: true, status: 'succeeded', emergency_stopped: true };
+          } else if (type === 'get_device_status') {
+            handlerName = 'electron:getDeviceStatus';
+            const bat = await safeGetDesktopBattery();
+            const installed = getInstalledApps();
+            outcome = {
+              success: true,
+              status: 'succeeded',
+              platform: 'windows',
+              hostname: os.hostname(),
+              app_version: app.getVersion(),
+              battery: bat ? bat.percentage : 100,
+              is_charging: bat ? bat.isPlugged : true,
+              installed_apps_count: Array.isArray(installed) ? installed.length : 0,
+              reminders_paused: remindersPaused,
+              dnd: doNotDisturb
+            };
           } else if (type === 'lock_workstation') {
             handlerName = 'electron:safeLockWorkstation';
             outcome = await safeLockWorkstation();
+          } else {
+            handlerName = 'electron:unsupported';
+            outcome = { success: false, status: 'failed', error: `Unsupported command type: ${type}` };
           }
 
           const timeSent = new Date().toISOString();
@@ -487,9 +547,10 @@ async function checkPendingDesktopCommandsLoop() {
           if (cmdId) {
             await fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader },
+              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
               body: JSON.stringify({
                 command_id: cmdId,
+                device_id: devId,
                 status: st,
                 result: outcome,
                 error: outcome && outcome.error ? outcome.error : undefined,
@@ -499,8 +560,8 @@ async function checkPendingDesktopCommandsLoop() {
 
             await fetch(`${config.BACKEND_URL}/api/devices/commands/${encodeURIComponent(cmdId)}/ack`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader },
-              body: JSON.stringify({ status: st === 'not_installed' ? 'not_installed' : 'executed', command_id: cmdId, result: outcome, client_timestamp: timeSent })
+              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
+              body: JSON.stringify({ status: st, command_id: cmdId, device_id: devId, result: outcome, client_timestamp: timeSent })
             }).catch(() => {});
           }
         }
@@ -546,8 +607,9 @@ function showWhatsNewWindow(version) {
     icon: path.join(__dirname, 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true
     }
   });
 

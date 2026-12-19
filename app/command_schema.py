@@ -15,6 +15,10 @@ SUPPORTED_COMMAND_TYPES = [
     "open_app",
     "open_url",
     "open_settings",
+    "find_installed_app",
+    "type_text",
+    "press_keys",
+    "lock_workstation",
     "send_note",
     "ring_phone",
     "sync_tasks",
@@ -130,6 +134,26 @@ COMMAND_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "description": "Fetches live connection, battery, and permission status for device.",
         "required_fields": [],
         "optional_fields": ["target_device", "include_telemetry", "include_installed_apps"],
+    },
+    "find_installed_app": {
+        "description": "Searches installed apps on the target device.",
+        "required_fields": [],
+        "optional_fields": ["query", "app", "name"],
+    },
+    "type_text": {
+        "description": "Types safe non-sensitive text into the active window on the target device.",
+        "required_fields": ["text"],
+        "optional_fields": ["target", "press_enter"],
+    },
+    "press_keys": {
+        "description": "Presses allowlisted safe keyboard shortcuts on the target device.",
+        "required_fields": [],
+        "optional_fields": ["keys"],
+    },
+    "lock_workstation": {
+        "description": "Locks the desktop workstation screen.",
+        "required_fields": [],
+        "optional_fields": [],
     },
 }
 

@@ -13,7 +13,7 @@ if BASE_DIR not in sys.path:
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["ENV"] = "development"
 os.environ["DEV_MODE"] = "true"
-os.environ["DATA_ENCRYPTION_KEY"] = "6FGReUnNbpK-4Rw3UJVh8pbnyWI-GbWxnlkVwi_1o2U="
+os.environ["DATA_ENCRYPTION_KEY"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 os.environ["STRICT_DEVICE_PAIRING"] = "true"
 
 from fastapi.testclient import TestClient
@@ -55,7 +55,7 @@ class TestAuditFixes(unittest.TestCase):
 
         os.environ["ENV"] = "development"
         os.environ["DEV_MODE"] = "true"
-        os.environ["DATA_ENCRYPTION_KEY"] = "6FGReUnNbpK-4Rw3UJVh8pbnyWI-GbWxnlkVwi_1o2U="
+        os.environ["DATA_ENCRYPTION_KEY"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 
         cls.client = TestClient(app)
 

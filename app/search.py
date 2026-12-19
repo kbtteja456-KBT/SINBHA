@@ -569,8 +569,9 @@ async def execute_web_search(
     results = []
     api_key = getattr(provider, "api_key", os.getenv("TAVILY_API_KEY", "")).strip()
 
-    # Try primary provider if key is available or if custom mock provider
-    if api_key and api_key != "your_tavily_api_key_here":
+    # Try primary provider if key is available or if custom/mock provider was injected
+    is_custom_provider = not isinstance(provider, TavilySearchProvider)
+    if is_custom_provider or (api_key and api_key != "your_tavily_api_key_here"):
         try:
             try:
                 results = await provider.search(search_query, max_results=5, topic=topic, days=days)

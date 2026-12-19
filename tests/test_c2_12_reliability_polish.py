@@ -241,7 +241,8 @@ async def test_daily_rate_limit_lockout_and_tool_result_preservation():
         # Subsequent call fails with 429
         return {"success": False, "error": "rate_limit", "status": 429, "provider": "groq", "model": "openai/gpt-oss-20b"}
 
-    with patch("app.agent_loop._call_llm_with_tools", side_effect=mock_call_llm):
+    with patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "api_key": "test_key", "model": "openai/gpt-oss-20b", "endpoint": "https://api.groq.com/openai/v1/chat/completions"}), \
+         patch("app.agent_loop._call_llm_with_tools", side_effect=mock_call_llm):
         mock_relay = MagicMock()
         mock_relay.is_device_connected.return_value = True
         mock_relay.relay_command = AsyncMock(return_value={"success": True, "message": "Opened YouTube on Phone", "status": "succeeded"})

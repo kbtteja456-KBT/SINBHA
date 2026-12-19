@@ -323,16 +323,20 @@ async function safeOpenSettings(page = 'settings') {
   const cleanPage = String(page || 'settings').toLowerCase().trim();
   const uri = SETTINGS_PAGES[cleanPage] || (cleanPage.startsWith('ms-settings:') ? cleanPage : `ms-settings:${cleanPage}`);
 
+  let openedViaShell = false;
   try {
     if (shell && shell.openExternal) {
       await shell.openExternal(uri);
+      openedViaShell = true;
     }
   } catch (e) {}
 
-  try {
-    const { spawn } = require('child_process');
-    spawn('explorer.exe', [uri], { detached: true, stdio: 'ignore' });
-  } catch (e) {}
+  if (!openedViaShell) {
+    try {
+      const { spawn } = require('child_process');
+      spawn('explorer.exe', [uri], { detached: true, stdio: 'ignore' });
+    } catch (e) {}
+  }
 
   const verify = await verifyWindowOrProcessAppeared(['SystemSettings.exe'], 'Settings', 8000);
   if (!verify.verified) {

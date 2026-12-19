@@ -14,7 +14,7 @@ if BASE_DIR not in sys.path:
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["ENV"] = "development"
 os.environ["DEV_MODE"] = "true"
-os.environ["DATA_ENCRYPTION_KEY"] = "6FGReUnNbpK-4Rw3UJVh8pbnyWI-GbWxnlkVwi_1o2U="
+os.environ["DATA_ENCRYPTION_KEY"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 
 from fastapi.testclient import TestClient
 import app.database as db
@@ -139,8 +139,9 @@ class TestAlarmReminders(unittest.TestCase):
         self.assertIn("Review quarterly report", matched.get("speech_text", ""))
         self.assertEqual(matched.get("sound_mode"), "tts_voice")
 
+    @mock.patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "api_key": "test_key", "model": "openai/gpt-oss-20b", "endpoint": "https://api.groq.com/openai/v1/chat/completions"})
     @mock.patch("app.agent_loop._call_llm_with_tools")
-    def test_05_ai_chat_intent_sound_mode_detection(self, mock_llm):
+    def test_05_ai_chat_intent_sound_mode_detection(self, mock_llm, _mock_creds):
         async def mock_call_llm(messages, tools, creds):
             last_content = messages[-1].get("content", "").lower()
             if "voice" in last_content:

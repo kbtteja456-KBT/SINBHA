@@ -1952,7 +1952,13 @@ async def ack_device_command_endpoint(command_id: str, payload: DeviceCommandAck
     """
     st = payload.status or "succeeded"
     if st in ("executed", "ack"):
-        st = "succeeded"
+        # Preserve any truthful terminal status already reported via /command-status (never turn failed into succeeded)
+        existing = db.get_device_command(user["id"], command_id)
+        existing_st = (existing or {}).get("status")
+        if existing_st in ("failed", "not_installed", "sent_not_verified", "needs_tap", "succeeded"):
+            st = existing_st
+        else:
+            st = "succeeded"
     res_data = payload.result or ({"details": payload.details} if payload.details else None)
     err_data = payload.error
     updated = relay_manager.update_command_status(user["id"], command_id, st, result=res_data, error=err_data)
@@ -2145,7 +2151,7 @@ async def update_device_command_status_endpoint(payload: dict, user: dict = Depe
     st = payload.get("status", "succeeded")
     res_data = payload.get("result")
     err_data = payload.get("error")
-    client_ts = payload.get("timestamp") or payload.get("time")
+    client_ts = payload.get("client_timestamp") or payload.get("timestamp") or payload.get("time")
     updated = relay_manager.update_command_status(
         user["id"], cid, st, result=res_data, error=err_data, client_timestamp=client_ts
     )

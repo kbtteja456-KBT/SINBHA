@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -113,22 +113,22 @@
   </div>
 
   <script>
-    const { ipcRenderer } = require('electron');
-
-    ipcRenderer.on('whats-new-data', (_event, data) => {
-      if (data.version) {
-        document.getElementById('verBadge').textContent = `v${data.version}`;
-      }
-      if (data.features && data.features.length) {
-        const list = document.getElementById('featuresList');
-        list.innerHTML = '';
-        data.features.forEach(f => {
-          const li = document.createElement('li');
-          li.innerHTML = f;
-          list.appendChild(li);
-        });
-      }
-    });
+    if (window.electronAPI && window.electronAPI.onWhatsNewData) {
+      window.electronAPI.onWhatsNewData((data) => {
+        if (data.version) {
+          document.getElementById('verBadge').textContent = `v${data.version}`;
+        }
+        if (data.features && data.features.length) {
+          const list = document.getElementById('featuresList');
+          list.innerHTML = '';
+          data.features.forEach(f => {
+            const li = document.createElement('li');
+            li.textContent = f;
+            list.appendChild(li);
+          });
+        }
+      });
+    }
 
     document.getElementById('closeBtn').addEventListener('click', () => {
       window.close();

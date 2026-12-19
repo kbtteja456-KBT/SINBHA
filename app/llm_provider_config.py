@@ -308,11 +308,14 @@ def build_ordered_provider_chain(
 
     # 2b. Groq Secondary (Key 2: Additional 200,000 Tokens/Day Quota)
     has_groq2 = bool(groq_key2 and groq_key2 != "your_groq_api_key_here")
+    groq_model2 = os.getenv("GROQ_MODEL2", "").strip() or preferred_model
+    if telemetry.is_locked_out(f"groq2:{groq_model2}") or telemetry.is_locked_out(f"groq:{groq_model2}") or telemetry.is_locked_out(groq_model2):
+        groq_model2 = "openai/gpt-oss-20b" if "120b" in groq_model2 else "openai/gpt-oss-120b"
     if has_groq2 and "groq" not in disabled_set and not telemetry.is_locked_out("groq2"):
         chain.append({
             "provider": "groq",
             "api_key": groq_key2,
-            "model": preferred_model,
+            "model": groq_model2,
             "endpoint": "https://api.groq.com/openai/v1/chat/completions",
             "supports_tools": True,
             "reasoning_effort": None

@@ -317,6 +317,8 @@ class SinbhaCompanionService : Service() {
                             put("get_device_status")
                             put("android_screen_task")
                             put("accessibility_action")
+                            put("get_notifications")
+                            put("get_inbox")
                         }
                         val accStatus = getAccessibilityStatus(applicationContext)
                         val handshake = JSONObject().apply {
@@ -349,7 +351,7 @@ class SinbhaCompanionService : Service() {
                     val msg = JSONObject(text)
                     val rawType = msg.optString("type")
                     val type = if (rawType == "remote_command") msg.optString("command_type", rawType) else rawType
-                    if (type in listOf("open_app", "open_url", "open_settings", "ring_phone", "send_note", "emergency_stop", "get_device_status", "accessibility_action", "android_screen_task")) {
+                    if (type in listOf("open_app", "open_url", "open_settings", "ring_phone", "send_note", "emergency_stop", "get_device_status", "accessibility_action", "android_screen_task", "get_notifications", "get_inbox")) {
                         serviceScope.launch {
                             executeAndReportCommand(msg)
                         }
@@ -636,7 +638,7 @@ class SinbhaCompanionService : Service() {
                     val pageStr = payload.optString("page", payload.optString("target", payload.optString("app", "settings")))
                     val launchResult = SinbhaAppLauncher.openSettingsPage(applicationContext, pageStr)
                     if (launchResult.success) {
-                        val verified = verifyLaunchSuccess("com.android.settings", launchTime)
+                        val verified = verifyLaunchSuccess("settings", launchTime)
                         finalOutcome = if (verified) "succeeded" else "sent_not_verified"
                         val resObj = JSONObject().apply {
                             put("page", pageStr)
@@ -695,8 +697,31 @@ class SinbhaCompanionService : Service() {
                 "emergency_stop" -> {
                     handlerRan = "android:emergency_stop"
                     prefs.isEmergencyStopped = true
+                    try { SinbhaPlugin.stopCurrentAlarmRing(applicationContext) } catch (ignored: Exception) {}
                     finalOutcome = "succeeded"
                     val resObj = JSONObject().put("emergency_stopped", true)
+                    apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
+                    sendWsStatus(cmdId, "succeeded", result = resObj)
+                }
+                "get_device_status" -> {
+                    handlerRan = "android:get_device_status"
+                    val bm = getSystemService(Context.BATTERY_SERVICE) as? android.os.BatteryManager
+                    val batLevel = bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
+                    val accStatus = getAccessibilityStatus(applicationContext)
+                    val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(applicationContext) else true
+                    val resObj = JSONObject().apply {
+                        put("platform", "android")
+                        put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+                        put("android_version", Build.VERSION.RELEASE)
+                        put("sdk_int", Build.VERSION.SDK_INT)
+                        put("app_version", BuildConfig.VERSION_NAME)
+                        put("battery", batLevel)
+                        put("ws_connected", prefs.wsConnected)
+                        put("can_draw_overlays", canOverlay)
+                        put("accessibility_status", accStatus)
+                        put("emergency_stopped", prefs.isEmergencyStopped)
+                    }
+                    finalOutcome = "succeeded"
                     apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
                     sendWsStatus(cmdId, "succeeded", result = resObj)
                 }

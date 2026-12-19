@@ -42,6 +42,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   lockWorkstation: () => ipcRenderer.invoke('lock-workstation'),
   getDesktopBattery: () => ipcRenderer.invoke('get-desktop-battery'),
 
+  // What's New popup (safe context-isolated IPC)
+  onWhatsNewData: (callback) => {
+    ipcRenderer.on('whats-new-data', (_event, data) => callback(data));
+  },
+
   // Backend connection control & Local presentation switch
   switchBackendUrl: (url) => ipcRenderer.invoke('switch-backend-url', url)
 });

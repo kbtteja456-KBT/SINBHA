@@ -10,6 +10,7 @@ Includes:
 """
 
 import os
+import sys
 import time
 from collections import defaultdict
 from typing import Dict, List, Tuple
@@ -74,13 +75,16 @@ def validate_production_config():
 
     errors = []
 
-    # 1. AI Model API Key (Groq or OpenRouter)
+    # 1. AI Model API Key (Groq, Gemini, or OpenRouter)
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    groq_key2 = os.getenv("GROQ_API_KEY2", "").strip()
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    has_valid_groq = groq_key and "your_groq_api_key" not in groq_key
+    has_valid_groq = (groq_key and "your_groq_api_key" not in groq_key) or (groq_key2 and "your_groq_api_key" not in groq_key2)
+    has_valid_gemini = gemini_key and "your_gemini_api_key" not in gemini_key
     has_valid_or = openrouter_key and "your_openrouter_api_key" not in openrouter_key
-    if not has_valid_groq and not has_valid_or:
-        errors.append("AI API Key is missing. Please configure GROQ_API_KEY or OPENROUTER_API_KEY.")
+    if not has_valid_groq and not has_valid_gemini and not has_valid_or:
+        errors.append("AI API Key is missing. Please configure GROQ_API_KEY, GEMINI_API_KEY, or OPENROUTER_API_KEY.")
 
     # 2. Database URL
     db_url = os.getenv("DATABASE_URL", "").strip().lower()
@@ -263,6 +267,10 @@ def get_allowed_origins() -> List[str]:
         "capacitor://localhost",
         "http://localhost:1420",
     ]
+    app_url = os.getenv("APP_URL", "").strip()
+    if app_url:
+        origins.append(app_url.rstrip("/"))
+
     render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip()
     if render_url:
         origins.append(render_url.rstrip("/"))
@@ -324,7 +332,7 @@ class SecurityHeadersAndCSRFMiddleware(BaseHTTPMiddleware):
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "font-src 'self' https://fonts.gstatic.com; "
             "img-src 'self' data: https:; "
-            "connect-src 'self'; "
+            "connect-src 'self' ws: wss:; "
             "frame-ancestors 'none';"
         )
         response.headers["Content-Security-Policy"] = csp

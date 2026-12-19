@@ -346,14 +346,28 @@ object SinbhaAppLauncher {
      * If blocked or overlay permission is missing, shows tap-to-open notification
      * and reports 'needs a tap' honestly.
      */
+    private fun isAppInForeground(context: Context): Boolean {
+        return try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager ?: return false
+            val procs = am.runningAppProcesses ?: return false
+            procs.any {
+                it.processName == context.packageName &&
+                    it.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /**
-     * Step M1+M2: Unified Safe Launcher with Route Ladder for EVERY launch type.
-     * Route Ladder Order:
-     * 1. Route 1: direct_start (if app/service is exempt or foreground)
-     * 2. Route 2: overlay_window (start activity using SYSTEM_ALERT_WINDOW exemption)
-     * 3. Route 3: full_screen_intent (High-priority full-screen intent notification with wake lock)
-     * 4. Route 4: accessibility_service (if SinbhaAccessibilityService is running, start activity from its context)
-     * 5. Route 5: needs_tap (Post high-priority notification with pending intent and return needs_tap)
+     * Step M1+M2: Unified Safe Launcher with REAL Background-Aware Route Ladder.
+     * On Android 10+ (API 29+), context.startActivity() from a background Service silently
+     * drops without throwing! So we check actual eligibility before choosing each route:
+     * 1. direct_start (only when SINBHA is actually in the foreground)
+     * 2. overlay_window (when SYSTEM_ALERT_WINDOW is granted — real BAL exemption on Android 10-15)
+     * 3. accessibility_service (when SinbhaAccessibilityService is running — reliable even unlocked)
+     * 4. full_screen_intent (when device is locked and FSI permission is allowed)
+     * 5. needs_tap (high-priority tap-to-open notification, truthfully reported)
      */
     fun launchIntentWithRouteLadder(
         context: Context,
@@ -369,25 +383,27 @@ object SinbhaAppLauncher {
         } else {
             true
         }
+        val inForeground = isAppInForeground(context)
 
-        // --- Route 1: direct_start (Immediate try) ---
-        try {
-            context.startActivity(launchIntent)
-            return LaunchResult(
-                success = true,
-                app = appName,
-                packageName = packageName,
-                method = "direct_start",
-                status = "succeeded"
-            )
-        } catch (e: Exception) {
-            // direct_start was blocked by Android BAL or security manager; cascade to route 2
+        // --- Route 1: direct_start (Immediate try ONLY when app is foreground or pre-Android 10) ---
+        if (inForeground || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            try {
+                context.startActivity(launchIntent)
+                return LaunchResult(
+                    success = true,
+                    app = appName,
+                    packageName = packageName,
+                    method = "direct_start",
+                    status = "succeeded"
+                )
+            } catch (e: Exception) {
+                // Cascade to next route
+            }
         }
 
-        // --- Route 2: overlay_window (SYSTEM_ALERT_WINDOW exemption) ---
+        // --- Route 2: overlay_window (SYSTEM_ALERT_WINDOW BAL exemption) ---
         if (canOverlay) {
             try {
-                // Ensure overlay bird service or overlay context triggers the intent
                 val overlayIntent = Intent(launchIntent).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
@@ -402,21 +418,7 @@ object SinbhaAppLauncher {
             } catch (e: Exception) {}
         }
 
-        // --- Route 3: full_screen_intent (High-priority notification with full-screen intent) ---
-        try {
-            val launchedViaFsi = triggerFullScreenIntentLaunch(context, appName, launchIntent)
-            if (launchedViaFsi) {
-                return LaunchResult(
-                    success = true,
-                    app = appName,
-                    packageName = packageName,
-                    method = "full_screen_intent",
-                    status = "succeeded"
-                )
-            }
-        } catch (e: Exception) {}
-
-        // --- Route 4: accessibility_service (if enabled and running) ---
+        // --- Route 3: accessibility_service (reliable background launch even while unlocked) ---
         if (SinbhaAccessibilityService.isRunning()) {
             val aSuccess = SinbhaAccessibilityService.launchIntentFromAccessibility(launchIntent)
             if (aSuccess) {
@@ -429,6 +431,27 @@ object SinbhaAppLauncher {
                 )
             }
         }
+
+        // --- Route 4: full_screen_intent (only reliable when screen is locked/off and permitted) ---
+        try {
+            val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val isLocked = km?.isKeyguardLocked == true
+            val canFsi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                nm?.canUseFullScreenIntent() == true
+            } else {
+                true
+            }
+            if (isLocked && canFsi && triggerFullScreenIntentLaunch(context, appName, launchIntent)) {
+                return LaunchResult(
+                    success = true,
+                    app = appName,
+                    packageName = packageName,
+                    method = "full_screen_intent",
+                    status = "succeeded"
+                )
+            }
+        } catch (e: Exception) {}
 
         // --- Route 5: needs_tap (Last Resort Tap-To-Open Notification) ---
         showTapToOpenNotification(context, appName, launchIntent)
