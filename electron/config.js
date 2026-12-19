@@ -19,7 +19,7 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
-    '1.4.28': [
+    '1.4.32': [
       '🛡️ Full command parity across Windows & Android (type_text, send_note, find_installed_app, emergency_stop, get_device_status)',
       '🚀 Real background-aware Android launch route ladder (overlay, accessibility, full-screen intent, tap fallback)',
       '⚡ Automatic LLM failover (Groq Key 1/2 with GROQ_MODEL2 → Gemini Flash → OpenRouter) and STOP-before-AI safety',
