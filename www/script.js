@@ -4825,6 +4825,11 @@ document.addEventListener("DOMContentLoaded", () => {
             showToast("🐘 First device verified with password and trusted!");
             connectDeviceWebSocket(myId);
             loadDevices();
+          } else if (data.success && data.device && (data.device.requires_email_confirmation || data.device.status === "pending")) {
+            currentDeviceData = data.device;
+            updateCurrentDeviceUI(currentDeviceData);
+            showToast(data.message || "📧 Password verified! Check your email to confirm this device.");
+            loadDevices();
           } else {
             showToast(data.detail || data.message || "Incorrect password.");
           }
@@ -4882,7 +4887,7 @@ document.addEventListener("DOMContentLoaded", () => {
         try {
           const res = await fetch("/api/devices/register", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
             body: JSON.stringify({
               device_id: myId,
               name: name,
@@ -4898,8 +4903,20 @@ document.addEventListener("DOMContentLoaded", () => {
             showToast("🐘 Device verified with password and trusted!");
             connectDeviceWebSocket(myId);
             loadDevices();
+          } else if (data.success && data.device && (data.device.requires_email_confirmation || data.device.status === "pending")) {
+            currentDeviceData = data.device;
+            updateCurrentDeviceUI(currentDeviceData);
+            const msg = data.message || "✅ Password verified! Check your email inbox and click the confirmation link (valid for 15 minutes) to finish trusting this device.";
+            if (err) {
+              err.style.color = "#15803d";
+              err.textContent = msg;
+              err.style.display = "block";
+            }
+            showToast("📧 Confirmation link sent to your email!");
+            loadDevices();
           } else {
             if (err) {
+              err.style.color = "";
               err.textContent = data.detail || data.message || "Incorrect password. Please try again.";
               err.style.display = "block";
             }

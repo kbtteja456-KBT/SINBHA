@@ -1751,7 +1751,10 @@ async def register_device_endpoint(payload: DeviceRegisterRequest, request: Requ
         )
         if device.get("status") == "pending":
             await relay_manager.notify_pairing_requested(user["id"], device)
-        return {"success": True, "device": device}
+        resp_body = {"success": True, "device": device}
+        if device.get("status") == "pending" and device.get("requires_email_confirmation"):
+            resp_body["message"] = "Password verified! We sent a confirmation link to your email (valid for 15 minutes) to finish trusting this device."
+        return resp_body
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
