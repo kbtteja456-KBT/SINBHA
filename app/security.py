@@ -280,6 +280,10 @@ def get_allowed_origins() -> List[str]:
     if render_url:
         origins.append(render_url.rstrip("/"))
 
+    website_url = os.getenv("WEBSITE_URL", "https://sinbha.vercel.app").strip()
+    if website_url:
+        origins.append(website_url.rstrip("/"))
+
     custom = os.getenv("ALLOWED_ORIGINS", "").strip()
     if custom:
         for o in custom.split(","):
