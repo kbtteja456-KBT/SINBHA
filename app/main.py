@@ -419,6 +419,7 @@ async def login_endpoint(payload: LoginRequest, request: Request, response: Resp
 
         return {
             "success": True,
+            "token": token,
             "user": user,
             "message": "Welcome back! 🐘"
         }

@@ -270,6 +270,19 @@
                 Simulated locally with real tool schemas &amp; 6-stage lifecycle trace. Zero login required.
               </small>
             </div>
+            <div class="live-auth-box" id="pgLiveAuthBox" style="display:none;">
+              <div id="pgAuthLoggedOut">
+                <div style="font-size:0.74rem; font-weight:800; color:var(--primary); margin-bottom:6px;">🔐 Connect Your SINBHA Account</div>
+                <input id="pgLoginEmail" type="email" placeholder="Your SINBHA email…" autocomplete="email" style="margin-bottom:6px;" />
+                <input id="pgLoginPass" type="password" placeholder="Password…" autocomplete="current-password" style="margin-bottom:8px;" />
+                <button class="btn btn-primary btn-sm" id="pgLoginBtn" type="button" style="width:100%;">Connect Live Backend ⚡</button>
+                <div id="pgLoginMsg" style="font-size:0.72rem; margin-top:6px; font-weight:600; color:var(--text-muted);"></div>
+              </div>
+              <div id="pgAuthLoggedIn" style="display:none;">
+                <div style="font-size:0.75rem; font-weight:800; color:var(--ok-text); margin-bottom:6px;">✅ Connected: <span id="pgConnectedUser"></span></div>
+                <button class="btn btn-soft btn-sm" id="pgLogoutBtn" type="button" style="width:100%;">Disconnect Account</button>
+              </div>
+            </div>
             <div class="field">
               <label>Model / Provider Chain</label>
               <select id="pgModel">

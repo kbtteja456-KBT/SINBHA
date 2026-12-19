@@ -729,7 +729,8 @@ html, body {
   color: var(--text-muted);
   margin-bottom: 6px;
 }
-.field select, .field textarea, .field input[type="text"] {
+.field select, .field textarea, .field input[type="text"],
+.live-auth-box input[type="email"], .live-auth-box input[type="password"] {
   width: 100%;
   border: 1.5px solid var(--border);
   border-radius: 12px;
@@ -740,8 +741,15 @@ html, body {
   color: var(--text-main);
   outline: none;
 }
-.field select:focus, .field textarea:focus, .field input[type="text"]:focus {
+.field select:focus, .field textarea:focus, .field input[type="text"]:focus,
+.live-auth-box input[type="email"]:focus, .live-auth-box input[type="password"]:focus {
   border-color: var(--primary);
+}
+.live-auth-box {
+  background: rgba(255, 240, 243, 0.72);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 10px 12px;
 }
 .field input[type="range"] { width: 100%; accent-color: var(--primary); }
 

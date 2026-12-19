@@ -3,6 +3,12 @@
   const RELEASES_REPO = 'kbtteja456-KBT/sinbha-releases';
   let latestData = null;
   let pgMode = 'demo';
+  let liveAuthToken = '';
+  let liveUserEmail = '';
+  try {
+    liveAuthToken = sessionStorage.getItem('sinbha_pg_token') || '';
+    liveUserEmail = sessionStorage.getItem('sinbha_pg_email') || '';
+  } catch (_) {}
 
   // ---------------- 1. SPA Router ----------------
   const pages = ['home', 'downloads', 'playground', 'updates', 'setup'];
@@ -371,6 +377,20 @@
   const pgLatency = document.getElementById('pgLatency');
   const pgActiveModel = document.getElementById('pgActiveModel');
   const pgStatusChip = document.getElementById('pgStatusChip');
+  const pgLiveAuthBox = document.getElementById('pgLiveAuthBox');
+  const pgAuthLoggedOut = document.getElementById('pgAuthLoggedOut');
+  const pgAuthLoggedIn = document.getElementById('pgAuthLoggedIn');
+  const pgConnectedUser = document.getElementById('pgConnectedUser');
+  const pgLoginMsg = document.getElementById('pgLoginMsg');
+
+  function syncLiveAuthUI() {
+    if (pgLiveAuthBox) pgLiveAuthBox.style.display = pgMode === 'live' ? 'block' : 'none';
+    const connected = Boolean(liveAuthToken);
+    if (pgAuthLoggedOut) pgAuthLoggedOut.style.display = connected ? 'none' : 'block';
+    if (pgAuthLoggedIn) pgAuthLoggedIn.style.display = connected ? 'block' : 'none';
+    if (pgConnectedUser) pgConnectedUser.textContent = liveUserEmail || 'SINBHA User';
+  }
+  syncLiveAuthUI();
 
   pgTemp?.addEventListener('input', () => (document.getElementById('tempVal').textContent = pgTemp.value));
   pgTokens?.addEventListener('input', () => (document.getElementById('tokVal').textContent = pgTokens.value));
@@ -381,12 +401,63 @@
     e.currentTarget.classList.add('active');
     document.getElementById('modeLiveBtn').classList.remove('active');
     document.getElementById('modeHint').textContent = 'Simulated locally with real tool schemas & 6-stage lifecycle trace. Zero login required.';
+    syncLiveAuthUI();
   });
   document.getElementById('modeLiveBtn')?.addEventListener('click', (e) => {
     pgMode = 'live';
     e.currentTarget.classList.add('active');
     document.getElementById('modeDemoBtn').classList.remove('active');
-    document.getElementById('modeHint').textContent = 'Connects securely to your live SINBHA Safe Data Cloud backend (requires active login session).';
+    document.getElementById('modeHint').textContent = 'Talks directly to your live Render AI + Windows/Android devices via encrypted Bearer session.';
+    syncLiveAuthUI();
+  });
+
+  async function loginPlaygroundLive() {
+    const email = (document.getElementById('pgLoginEmail')?.value || '').trim();
+    const password = document.getElementById('pgLoginPass')?.value || '';
+    const btn = document.getElementById('pgLoginBtn');
+    if (!email || !password) {
+      if (pgLoginMsg) { pgLoginMsg.style.color = '#d93850'; pgLoginMsg.textContent = 'Please enter both your email and password.'; }
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = 'Connecting…'; }
+    if (pgLoginMsg) { pgLoginMsg.style.color = 'var(--text-muted)'; pgLoginMsg.textContent = 'Signing in to live SINBHA backend…'; }
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/auth/login`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Login failed (${res.status})`);
+      if (!data.token) throw new Error('Backend did not return a session token yet (redeploying?).');
+      liveAuthToken = data.token;
+      liveUserEmail = data.user?.email || email;
+      try {
+        sessionStorage.setItem('sinbha_pg_token', liveAuthToken);
+        sessionStorage.setItem('sinbha_pg_email', liveUserEmail);
+      } catch (_) {}
+      if (document.getElementById('pgLoginPass')) document.getElementById('pgLoginPass').value = '';
+      if (pgLoginMsg) pgLoginMsg.textContent = '';
+      syncLiveAuthUI();
+    } catch (err) {
+      if (pgLoginMsg) { pgLoginMsg.style.color = '#d93850'; pgLoginMsg.textContent = err.message; }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Connect Live Backend ⚡'; }
+    }
+  }
+  document.getElementById('pgLoginBtn')?.addEventListener('click', loginPlaygroundLive);
+  document.getElementById('pgLoginPass')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); loginPlaygroundLive(); }
+  });
+  document.getElementById('pgLogoutBtn')?.addEventListener('click', () => {
+    liveAuthToken = '';
+    liveUserEmail = '';
+    try {
+      sessionStorage.removeItem('sinbha_pg_token');
+      sessionStorage.removeItem('sinbha_pg_email');
+    } catch (_) {}
+    syncLiveAuthUI();
   });
 
   document.querySelectorAll('[data-preset]').forEach((chip) => {
@@ -462,18 +533,36 @@
         ms: 145,
       };
     }
-    if (low.includes('remind')) {
+    if (low.includes('gmail') || low.includes('email') || low.includes('inbox') || low.includes('mail')) {
+      return {
+        reply: 'Checking your unread priority emails cleanly via official Gmail OAuth (zero password scraping) — ready to summarize or draft replies!',
+        tool: { name: 'gmail_search', args: { query: 'is:unread category:primary', max_results: 5 }, timestamp: now },
+        receipt: { status: 'succeeded', device: 'Official API', route: 'gmail_oauth_v1', evidence: '3 unread emails fetched safely' },
+        stages: { created: 'OK', delivered: 'OK', received: 'OK', started: 'OK', result_sent: 'OK', result_stored: 'OK' },
+        ms: 340,
+      };
+    }
+    if (low.includes('chrome') || low.includes('browser') || low.includes('search') || low.includes('web')) {
+      return {
+        reply: 'Launched isolated Chrome browser agent cleanly with prompt-injection defense enabled. Waiting for next action or confirmation before any form submit.',
+        tool: { name: 'browser_open', args: { prompt, sandboxed: true }, timestamp: now },
+        receipt: { status: 'succeeded', device: 'Windows PC Browser Agent', route: 'playwright_isolated_profile', evidence: 'Isolated session active' },
+        stages: { created: 'OK', delivered: 'OK', received: 'OK', started: 'OK', result_sent: 'OK', result_stored: 'OK' },
+        ms: 390,
+      };
+    }
+    if (low.includes('remind') || low.includes('alarm') || low.includes('task')) {
       return {
         reply: `Got it! I prepared a reminder proposal for "${prompt}" — confirm to schedule the flying bird & alarm.`,
-        tool: { name: 'create_task', args: { title: 'Study', due_date: 'today at 7:00 PM' } },
+        tool: { name: 'create_task', args: { title: prompt, due_date: 'today at 7:00 PM' } },
         receipt: { status: 'awaiting_confirm', device: 'Encrypted Safe Data Vault', route: 'proposal_card', evidence: 'Requires user confirmation (Risk Level 2)' },
         stages: { created: 'OK', delivered: 'OK', received: 'OK', started: 'OK', result_sent: 'MISSING', result_stored: 'MISSING' },
         ms,
       };
     }
     return {
-      reply: `Hey! I got "${prompt}" 🐘 I'm running in Instant Demo mode on ${pgModel.value} (temp ${pgTemp.value}). Switch to "Live Backend" when signed in to talk straight to your real Safe Data companion!`,
-      tool: { name: 'none', mode: 'conversational', model: pgModel.value, temperature: Number(pgTemp.value) },
+      reply: `Hey! I'm SINBHA 🐘 Running Instant Demo (${pgModel.value} · target: ${target}). Try asking me to open YouTube, check Gmail, launch Chrome browser, check phone battery, set a reminder, or connect your real account via "Live Backend" on the left!`,
+      tool: { name: 'conversational_reply', mode: 'instant_demo', model: pgModel.value, temperature: Number(pgTemp.value), target_device: target },
       receipt: null,
       stages: null,
       ms,
@@ -494,25 +583,55 @@
     let out;
     if (pgMode === 'live') {
       const t0 = performance.now();
+      if (!liveAuthToken) {
+        const warnDiv = document.createElement('div');
+        warnDiv.className = 'pg-msg pg-ai';
+        warnDiv.innerHTML = 'Sign in with your SINBHA account on the left (<strong>Connect Your SINBHA Account</strong>) to run prompts on your live cloud &amp; devices — or click below to test in Instant Demo right now! <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;"><button type="button" class="chip-btn" id="pgFocusLoginBtn">🔐 Sign In on Left</button><button type="button" class="chip-btn" id="pgSwitchDemoBtn">✨ Use Instant Demo</button></div>';
+        pgStream.appendChild(warnDiv);
+        pgStream.scrollTop = pgStream.scrollHeight;
+        document.getElementById('pgFocusLoginBtn')?.addEventListener('click', () => document.getElementById('pgLoginEmail')?.focus());
+        document.getElementById('pgSwitchDemoBtn')?.addEventListener('click', () => {
+          document.getElementById('modeDemoBtn')?.click();
+          runPlayground(text);
+        });
+        pgStatusChip.textContent = 'Sign In Needed';
+        return;
+      }
       try {
         const res = await fetch(`${BACKEND_URL}/api/chat`, {
           method: 'POST',
           credentials: 'include',
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-          body: JSON.stringify({ message: text, tz_offset_minutes: new Date().getTimezoneOffset() }),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            'Authorization': `Bearer ${liveAuthToken}`,
+          },
+          body: JSON.stringify({
+            message: text,
+            tz_offset_minutes: new Date().getTimezoneOffset(),
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          liveAuthToken = '';
+          try { sessionStorage.removeItem('sinbha_pg_token'); } catch (_) {}
+          syncLiveAuthUI();
+          throw new Error('Session expired — please sign in again on the left.');
+        }
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        const traceModel = data.trace?.model_used || data.trace?.provider || 'live';
+        if (pgActiveModel) pgActiveModel.textContent = traceModel;
         out = {
           reply: data.reply || '(empty reply)',
-          tool: data.tool_calls_log?.slice(-1)[0] || { mode: 'live_backend' },
-          receipt: data.action_receipt || null,
+          tool: (Array.isArray(data.tool_calls_log) && data.tool_calls_log.length) ? data.tool_calls_log[data.tool_calls_log.length - 1] : (data.trace || { mode: 'live_backend', model: traceModel }),
+          receipt: data.action_receipt || (data.proposal ? { status: 'awaiting_confirm', device: 'Encrypted Safe Data Vault', route: data.proposal.type || 'proposal', evidence: data.proposal.title || data.proposal.prompt || 'Confirmation required' } : null),
           stages: data.action_receipt ? { created: 'OK', delivered: 'OK', received: 'OK', started: 'OK', result_sent: 'OK', result_stored: 'OK' } : null,
           ms: Math.round(performance.now() - t0),
         };
       } catch (err) {
         out = {
-          reply: `Live backend returned: ${err.message}. (Sign in at ${BACKEND_URL} first, or switch back to Instant Demo!)`,
+          reply: `Live backend notice: ${err.message}`,
           tool: { error: err.message, mode: 'live_backend' },
           receipt: null,
           stages: null,
@@ -520,7 +639,7 @@
         };
       }
     } else {
-      await new Promise((r) => setTimeout(r, 260));
+      await new Promise((r) => setTimeout(r, 240));
       out = simulateResponse(text);
     }
 
@@ -529,8 +648,9 @@
     aDiv.textContent = out.reply;
     if (out.receipt) {
       const rc = document.createElement('div');
-      rc.className = `receipt-mini ${out.receipt.status === 'awaiting_confirm' ? 'warn' : ''}`;
-      rc.textContent = `${out.receipt.status === 'succeeded' ? '✓' : '⏳'} ${out.receipt.status.toUpperCase()} · ${out.receipt.device} · route=${out.receipt.route} · ${out.receipt.evidence}`;
+      const st = String(out.receipt.status || 'info');
+      rc.className = `receipt-mini ${st === 'awaiting_confirm' || st === 'failed' ? 'warn' : ''}`;
+      rc.textContent = `${st === 'succeeded' ? '✓' : '⏳'} ${st.toUpperCase()} · ${out.receipt.device || 'device'} · route=${out.receipt.route || 'direct'} · ${out.receipt.evidence || ''}`;
       aDiv.appendChild(rc);
     }
     pgStream.appendChild(aDiv);
