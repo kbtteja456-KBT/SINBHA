@@ -2871,7 +2871,7 @@ document.addEventListener("DOMContentLoaded", () => {
           platformName = "Windows";
           minRequired = data.min_version_desktop || "1.0.0";
           latestAvail = data.latest_version_desktop || "1.0.7";
-          downloadUrl = data.download_url_desktop || "https://github.com/kbtteja456-KBT/sinbha-releases/releases/latest/download/SINBHA-Setup.exe";
+          downloadUrl = data.download_url_desktop || "https://sinbha.vercel.app/download/windows";
           try {
             const st = await window.electronAPI.getAppStatus();
             current = (st && st.version) ? st.version : "1.0.7";
@@ -2883,7 +2883,7 @@ document.addEventListener("DOMContentLoaded", () => {
           platformName = "Android";
           minRequired = data.min_version_android || "1.0.0";
           latestAvail = data.latest_version_android || "1.0.7";
-          downloadUrl = data.download_url_android || "https://github.com/kbtteja456-KBT/sinbha-releases/releases/latest/download/SINBHA.apk";
+          downloadUrl = data.download_url_android || "https://sinbha.vercel.app/download/android";
           try {
             if (window.Capacitor.Plugins && window.Capacitor.Plugins.SinbhaNative && typeof window.Capacitor.Plugins.SinbhaNative.getAppVersion === "function") {
               const vInfo = await window.Capacitor.Plugins.SinbhaNative.getAppVersion();
@@ -2897,7 +2897,7 @@ document.addEventListener("DOMContentLoaded", () => {
           minRequired = data.min_version_desktop || "1.0.0";
           latestAvail = data.latest_version_desktop || "1.0.7";
           current = latestAvail;
-          downloadUrl = data.download_url_desktop || "https://github.com/kbtteja456-KBT/sinbha-releases/releases/latest/download/SINBHA-Setup.exe";
+          downloadUrl = data.download_url_desktop || "https://sinbha.vercel.app/download/windows";
         }
 
         // Update settings card badges

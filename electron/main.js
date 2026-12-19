@@ -706,7 +706,7 @@ async function checkMinimumSupportedVersion(isManual = false) {
     const isUpdateAvailable = isOlderVersion(currentVersion, latestAvail);
 
     if (isMandatory || isUpdateAvailable) {
-      const downloadLink = data.download_url_desktop || 'https://github.com/kbtteja456-KBT/sinbha-releases/releases/latest/download/SINBHA-Setup.exe';
+      const downloadLink = data.download_url_desktop || 'https://sinbha.vercel.app/download/windows';
       const choice = await dialog.showMessageBox({
         type: isMandatory ? 'warning' : 'info',
         title: isMandatory ? 'Update Required 🐘' : 'New Version Available! 🐘',

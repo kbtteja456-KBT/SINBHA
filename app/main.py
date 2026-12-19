@@ -1367,8 +1367,9 @@ async def app_version_check_endpoint():
         print(f"⚠️ [WARNING] Config error prevented: MIN_APP_VERSION_DESKTOP ({min_desktop}) was higher than LATEST_APP_VERSION_DESKTOP ({latest_desktop}). Clamping to latest to prevent accidental user lockout.")
         min_desktop = latest_desktop
 
-    default_dl_android = f"https://github.com/kbtteja456-KBT/sinbha-releases/releases/download/android-v{latest_android}/SINBHA.apk"
-    default_dl_desktop = f"https://github.com/kbtteja456-KBT/sinbha-releases/releases/download/windows-v{latest_desktop}/SINBHA-Setup.exe"
+    website_url = os.getenv("WEBSITE_URL", "https://sinbha.vercel.app").rstrip("/")
+    default_dl_android = f"{website_url}/download/android"
+    default_dl_desktop = f"{website_url}/download/windows"
     download_android = os.getenv("DOWNLOAD_URL_ANDROID", default_dl_android)
     download_desktop = os.getenv("DOWNLOAD_URL_DESKTOP", default_dl_desktop)
 
@@ -1379,7 +1380,8 @@ async def app_version_check_endpoint():
         "latest_version_desktop": latest_desktop,
         "download_url_android": download_android,
         "download_url_desktop": download_desktop,
-        "releases_repo": "https://github.com/kbtteja456-KBT/sinbha-releases",
+        "website_url": website_url,
+        "releases_repo": f"{website_url}/#updates",
         "message": "A newer version of SINBHA is available. Please update to continue enjoying your companion."
     }
 

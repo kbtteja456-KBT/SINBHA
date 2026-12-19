@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SINBHA — 3D Companion Hub, Downloads & AI Studio Playground</title>
+  <link rel="icon" type="image/png" href="assets/elephant_logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Real 3D Interactive WebGL Backdrop -->
+  <canvas id="bg3d"></canvas>
+  <div class="glow-orb glow-1"></div>
+  <div class="glow-orb glow-2"></div>
+  <div class="glow-orb glow-3"></div>
+
+  <!-- Constant Perched Corner Bird + Click-to-Fly Video Layer (Background Removed!) -->
+  <div id="cornerBirdDock" class="corner-bird-dock" title="Click me to fly!">
+    <button id="cornerBirdBtn" class="corner-bird-btn" type="button" aria-label="Click the SINBHA bird to take flight">
+      <img id="cornerBirdImg" src="assets/bird/bird_perched.png" alt="SINBHA Quetzal Bird" />
+    </button>
+    <div id="birdWelcomeBubble" class="bird-welcome-bubble" role="button" tabindex="0" aria-label="Tap to make the SINBHA bird fly">
+      <strong id="birdWelcomeTitle">Hey, welcome to SINBHA! ✨</strong>
+      <span id="birdWelcomeText">I guard your messages &amp; devices. Tap me to watch me take flight!</span>
+    </div>
+  </div>
+  <!-- Transparent alpha flight overlay (plays crisp 1080p video without background when clicked!) -->
+  <div id="birdFlightStage" class="bird-flight-stage" aria-hidden="true">
+    <video id="birdFlightVideo" playsinline muted preload="auto">
+      <source src="assets/bird/bird_fly_alpha.webm" type="video/webm" />
+    </video>
+    <img id="birdFlightFallback" src="" alt="" />
+  </div>
+
+  <!-- Floating Glass Navbar -->
+  <header class="navbar">
+    <a class="brand" href="#home" data-route="home">
+      <img src="assets/elephant_logo.png" alt="SINBHA Elephant Mascot" />
+      <span>SINBHA</span>
+      <span class="brand-sub" id="navVersionPill">v1.4.32</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Primary">
+      <button class="nav-btn active" data-route="home">✨ Home</button>
+      <button class="nav-btn" data-route="downloads">⬇️ Downloads</button>
+      <button class="nav-btn" data-route="playground">🧪 Playground</button>
+      <button class="nav-btn" data-route="updates">🔄 Updates</button>
+      <button class="nav-btn" data-route="setup">📱 Setup</button>
+    </nav>
+
+    <div class="nav-cta">
+      <span class="pill-live" id="backendLivePill"><span class="dot-pulse"></span> Checking API…</span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <!-- ==================== PAGE 1: HOME (3D SHOWCASE) ==================== -->
+    <section class="page active" id="page-home">
+      <div class="hero-grid">
+        <div>
+          <div class="hero-badge">
+            <span>🐘</span>
+            <span>Autonomous Personal AI OS &bull; PC + Phone + Browser</span>
+          </div>
+          <h1 class="hero-title">
+            One living AI brain<br />
+            across <span class="gradient-text">all your devices</span>.
+          </h1>
+          <p class="hero-desc">
+            Way beyond a chatbot or reminder app. SINBHA drives your Windows laptop,
+            Android screen, isolated Chrome browser, messages, Gmail &amp; YouTube —
+            with truthful device verification, STOP-first safety, and encrypted safe data memory.
+          </p>
+          <div class="hero-actions">
+            <button class="btn btn-primary" data-route="downloads">⬇️ Download <span id="heroWinVer">v1.4.32</span></button>
+            <button class="btn btn-soft" data-route="playground">🧪 Try AI Playground</button>
+            <button class="btn btn-soft" data-route="updates">🔄 Live Releases</button>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-chip"><strong id="statVersion">v1.4.32</strong><span>Auto-Synced Live</span></div>
+            <div class="stat-chip"><strong>291+</strong><span>Verified Tests</span></div>
+            <div class="stat-chip"><strong>5 Agents</strong><span>PC · Phone · Web</span></div>
+            <div class="stat-chip"><strong>Fernet AES</strong><span>Encrypted at Rest</span></div>
+          </div>
+        </div>
+
+        <div class="hero-stage">
+          <div class="tilt-card stage-frame">
+            <div class="tilt-sheen"></div>
+            <div class="tilt-inner">
+              <img class="mascot-float" src="assets/elephant_logo.png" alt="SINBHA 3D Mascot" />
+              <h3 style="font-size: 1.35rem; font-weight: 800; margin-bottom: 6px;">Connected AI Ecosystem</h3>
+              <p style="font-size: 0.9rem; color: var(--text-muted);">
+                Move your mouse to orbit the centered 3D mesh globe linking your
+                AI core, phones, laptops, tablets, watch &amp; encrypted cloud vault — operate any device from another.
+              </p>
+              <div class="orbit-pills">
+                <span class="orbit-pill">📱 Phones</span>
+                <span class="orbit-pill">💻 Laptops</span>
+                <span class="orbit-pill">📲 Tablets</span>
+                <span class="orbit-pill">☁️ Safe Data Vault</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-head" style="margin-top: 24px;">
+        <div class="section-eyebrow">Next-Level Capabilities</div>
+        <h2>Not Just a Chatbot. A Full AI System.</h2>
+        <p>Autonomous multi-device agents, official APIs, isolated browser control, and verified execution — built for the real world.</p>
+      </div>
+
+      <div class="grid-3">
+        <div class="tilt-card feat-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+          <div class="feat-icon">🤖</div>
+          <h3>PC &amp; Android Screen Agents</h3>
+          <p>Reads accessibility trees &amp; foreground windows safely with never-touch banking/UPI guards and explicit action confirmation cards.</p>
+        </div></div>
+        <div class="tilt-card feat-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+          <div class="feat-icon">🌐</div>
+          <h3>Isolated Browser Automation</h3>
+          <p>Playwright-driven Chrome agent inside its own sandbox profile with prompt-injection defense, semantic actions, and form-submit gates.</p>
+        </div></div>
+        <div class="tilt-card feat-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+          <div class="feat-icon">📨</div>
+          <h3>Messages, Gmail &amp; YouTube</h3>
+          <p>Volatile notification copilot (zero message DB retention) plus official Gmail OAuth &amp; YouTube Data API v3 intelligence tools.</p>
+        </div></div>
+        <div class="tilt-card feat-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+          <div class="feat-icon">🚀</div>
+          <h3>5-Route Device Launcher</h3>
+          <p>Background-aware route ladder with live 6-stage lifecycle receipts — reports exact evidence, never fake "opened!" messages.</p>
+        </div></div>
+        <div class="tilt-card feat-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+          <div class="feat-icon">🔐</div>
+          <h3>Encrypted Vault &amp; STOP-First</h3>
+          <p>Private Safe Data Vault with Fernet AES encryption at rest, dual-key AI failover (Groq → Gemini → OpenRouter), and offline emergency STOP.</p>
+        </div></div>
+        <div class="tilt-card feat-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+          <div class="feat-icon">🔄</div>
+          <h3>Branded Live Auto-Updates</h3>
+          <p>Zero GitHub UI redirects. Windows &amp; Android check your website manifest and stream signed releases straight from <code>/download/*</code>.</p>
+        </div></div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 2: DOWNLOADS (LIVE SYNC) ==================== -->
+    <section class="page" id="page-downloads">
+      <div class="section-head">
+        <div class="section-eyebrow">Always Up To Date</div>
+        <h2>Download SINBHA <span class="gradient-text" id="dlHeaderVer">v1.4.32</span></h2>
+        <p>This page updates in real time whenever a new release is published. Downloads route directly through your own website URL — never sending users to GitHub.</p>
+      </div>
+
+      <div style="text-align: center; margin-bottom: 22px;">
+        <button class="btn btn-soft btn-sm" id="refreshReleasesBtn">🔄 Check Latest Version Now</button>
+        <span id="lastSyncedLabel" style="margin-left: 10px; font-size: 0.8rem; color: var(--text-muted); font-weight: 600;">Syncing live…</span>
+      </div>
+
+      <div class="grid-2">
+        <!-- Windows Card -->
+        <div class="tilt-card dl-card">
+          <div class="tilt-sheen"></div>
+          <div class="tilt-inner" style="display:flex; flex-direction:column; gap:16px;">
+            <div class="dl-top">
+              <div class="dl-os">
+                <div class="dl-icon">🪟</div>
+                <div>
+                  <h3 style="font-size:1.3rem; font-weight:800;">SINBHA for Windows</h3>
+                  <small style="color:var(--text-muted); font-weight:600;">Windows 10 / 11 &bull; NSIS Installer &bull; Auto-Updater Ready</small>
+                </div>
+              </div>
+              <span class="pill-live" id="winVerBadge">v1.4.32</span>
+            </div>
+            <div class="dl-meta-grid">
+              <div class="dl-meta"><small>Version</small><strong id="winMetaVer">1.4.32</strong></div>
+              <div class="dl-meta"><small>Installer Size</small><strong id="winMetaSize">108.2 MB</strong></div>
+              <div class="dl-meta"><small>Auto-Update</small><strong>latest.yml ✓</strong></div>
+            </div>
+            <p style="font-size:0.86rem; color:var(--text-muted);">
+              Includes transparent desktop bird overlay, system tray controls, remote command agent, and zero-blank-screen startup recovery.
+            </p>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <a class="btn btn-primary" id="winDownloadBtn" href="/download/windows">⬇️ Download SINBHA-Setup.exe</a>
+              <button class="btn btn-soft btn-sm" id="copyWinUrlBtn">🔗 Copy Site Link</button>
+            </div>
+            <div class="sha-box">
+              <code id="winShaText">SHA-256: Loading from release…</code>
+              <button class="copy-btn" data-copy-target="winShaText">Copy</button>
+            </div>
+            <small style="font-size:0.75rem; color:var(--text-light);">
+              Branded update URL: <code id="winBrandedUrl">/download/windows</code> &bull; Zero GitHub UI redirect
+            </small>
+          </div>
+        </div>
+
+        <!-- Android Card -->
+        <div class="tilt-card dl-card">
+          <div class="tilt-sheen"></div>
+          <div class="tilt-inner" style="display:flex; flex-direction:column; gap:16px;">
+            <div class="dl-top">
+              <div class="dl-os">
+                <div class="dl-icon">🤖</div>
+                <div>
+                  <h3 style="font-size:1.3rem; font-weight:800;">SINBHA for Android</h3>
+                  <small style="color:var(--text-muted); font-weight:600;">Android 7.0 – 15+ &bull; Signed Release APK</small>
+                </div>
+              </div>
+              <span class="pill-live" id="andVerBadge">v1.4.32</span>
+            </div>
+            <div class="dl-meta-grid">
+              <div class="dl-meta"><small>Version</small><strong id="andMetaVer">1.4.32</strong></div>
+              <div class="dl-meta"><small>APK Size</small><strong id="andMetaSize">7.78 MB</strong></div>
+              <div class="dl-meta"><small>Android Code</small><strong>vCode 61+</strong></div>
+            </div>
+            <p style="font-size:0.86rem; color:var(--text-muted);">
+              Includes persistent background companion service, WebSocket + polling fallback, 5-route background launcher, and exact alarm wake-locks.
+            </p>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <a class="btn btn-primary" id="andDownloadBtn" href="/download/android">⬇️ Download SINBHA.apk</a>
+              <button class="btn btn-soft btn-sm" id="copyAndUrlBtn">🔗 Copy Site Link</button>
+            </div>
+            <div class="sha-box">
+              <code id="andShaText">SHA-256: Loading from release…</code>
+              <button class="copy-btn" data-copy-target="andShaText">Copy</button>
+            </div>
+            <small style="font-size:0.75rem; color:var(--text-light);">
+              Branded update URL: <code id="andBrandedUrl">/download/android</code> &bull; Zero GitHub UI redirect
+            </small>
+          </div>
+        </div>
+      </div>
+
+      <!-- Branded Auto-Update Flow Diagram -->
+      <div class="tilt-card flow-bar">
+        <div class="flow-node"><div style="font-size:1.6rem;">🏷️</div><strong>1. Release Built</strong><small>CI signs APK &amp; EXE + SHA-256</small></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-node"><div style="font-size:1.6rem;">🌐</div><strong>2. Your Website Syncs</strong><small><code>/api/latest.json</code> updates live</small></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-node"><div style="font-size:1.6rem;">📱</div><strong>3. App Asks Your Site</strong><small>Never opens GitHub directly</small></div>
+        <div class="flow-arrow">→</div>
+        <div class="flow-node"><div style="font-size:1.6rem;">⚡</div><strong>4. Seamless Update</strong><small>Streams from <code>/download/*</code></small></div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 3: GOOGLE AI STUDIO STYLE PLAYGROUND ==================== -->
+    <section class="page" id="page-playground">
+      <div class="section-head" style="margin-bottom: 18px;">
+        <div class="section-eyebrow">Google AI Studio Style</div>
+        <h2>SINBHA <span class="gradient-text">Live Playground</span></h2>
+        <p>Test prompts, tool calls, action receipts, safety gates, and STOP-first behavior right in your browser.</p>
+      </div>
+
+      <div class="studio-shell">
+        <!-- Left Rail: Run Settings -->
+        <aside class="studio-pane">
+          <div class="pane-head"><span>⚙️ Run Settings</span><span style="color:var(--primary);">Studio</span></div>
+          <div class="pane-body">
+            <div class="field">
+              <label>Connection Mode</label>
+              <div class="mode-toggle">
+                <button id="modeDemoBtn" class="active" type="button">Instant Demo</button>
+                <button id="modeLiveBtn" type="button">Live Backend</button>
+              </div>
+              <small id="modeHint" style="display:block; margin-top:6px; font-size:0.72rem; color:var(--text-muted);">
+                Simulated locally with real tool schemas &amp; 6-stage lifecycle trace. Zero login required.
+              </small>
+            </div>
+            <div class="field">
+              <label>Model / Provider Chain</label>
+              <select id="pgModel">
+                <option value="auto">Auto Failover (All)</option>
+                <option value="groq-120b">Groq · gpt-oss-120b</option>
+                <option value="groq-20b">Groq · gpt-oss-20b</option>
+                <option value="gemini-flash">Gemini Flash</option>
+                <option value="openrouter">OpenRouter · Gemini 2.5</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Target Device</label>
+              <select id="pgDevice">
+                <option value="android">📱 Android Phone</option>
+                <option value="windows">💻 Windows Laptop</option>
+                <option value="both">🌐 Both Devices</option>
+              </select>
+            </div>
+            <div class="field">
+              <label><span>Temperature</span><strong id="tempVal">0.7</strong></label>
+              <input id="pgTemp" type="range" min="0" max="1.4" step="0.1" value="0.7" />
+            </div>
+            <div class="field">
+              <label><span>Max Output Tokens</span><strong id="tokVal">1024</strong></label>
+              <input id="pgTokens" type="range" min="128" max="4096" step="128" value="1024" />
+            </div>
+            <div class="field">
+              <label>System Instructions</label>
+              <textarea id="pgSystem" rows="5">You are SINBHA, a warm, caring companion. Keep replies short and friendly. Never claim an app opened without device confirmation.</textarea>
+            </div>
+            <button class="btn btn-soft btn-sm" id="pgClearBtn" type="button">🗑️ Clear Playground</button>
+          </div>
+        </aside>
+
+        <!-- Center Stage: Prompt & Chat Stream -->
+        <section class="studio-pane">
+          <div class="pane-head">
+            <span>💬 Prompt &amp; Live Chat</span>
+            <span class="pill-live" style="padding:3px 9px; font-size:0.7rem;" id="pgStatusChip">Ready</span>
+          </div>
+          <div class="preset-row">
+            <button class="chip-btn" data-preset="Open YouTube on my phone">Open YouTube</button>
+            <button class="chip-btn" data-preset="Open Bluetooth settings on my phone">Bluetooth Settings</button>
+            <button class="chip-btn" data-preset="Remind me at 7pm to study">Remind 7pm</button>
+            <button class="chip-btn" data-preset="Check my phone battery">Check Battery</button>
+            <button class="chip-btn" data-preset="Open Notepad on my laptop">Open Notepad</button>
+            <button class="chip-btn" data-preset="STOP" style="background:var(--stop-bg); color:var(--stop-text); border-color:#fca5a5;">🛑 STOP</button>
+          </div>
+          <div class="chat-stream" id="pgStream">
+            <div class="pg-msg pg-ai">
+              Hey! Welcome to the <strong>SINBHA AI Studio Playground</strong> 🐘<br />
+              Pick a quick preset above or type any command to see live tool calling, truthful Action Receipts, and the 6-stage lifecycle trace on the right!
+            </div>
+          </div>
+          <form class="pg-composer" id="pgForm">
+            <input id="pgInput" type="text" placeholder="Type a prompt (e.g. 'Open YouTube on my phone' or 'STOP')…" autocomplete="off" />
+            <button class="btn btn-primary btn-sm" type="submit">Run ▶</button>
+          </form>
+        </section>
+
+        <!-- Right Rail: Tool & Lifecycle Inspector -->
+        <aside class="studio-pane">
+          <div class="pane-head"><span>🔍 Tool &amp; Lifecycle Inspector</span></div>
+          <div class="pane-body">
+            <div>
+              <div style="font-size:0.74rem; font-weight:800; color:var(--text-muted); margin-bottom:6px;">LAST TOOL CALL (JSON)</div>
+              <div class="json-box" id="pgToolJson">{
+  "status": "idle",
+  "hint": "Run a prompt to inspect tool call arguments & response."
+}</div>
+            </div>
+            <div>
+              <div style="font-size:0.74rem; font-weight:800; color:var(--text-muted); margin-bottom:6px;">6-STAGE COMMAND LIFECYCLE</div>
+              <div class="stage-list" id="pgStages">
+                <div class="stage-row"><span>1. created</span><span>—</span></div>
+                <div class="stage-row"><span>2. delivered</span><span>—</span></div>
+                <div class="stage-row"><span>3. received</span><span>—</span></div>
+                <div class="stage-row"><span>4. started</span><span>—</span></div>
+                <div class="stage-row"><span>5. result_sent</span><span>—</span></div>
+                <div class="stage-row"><span>6. result_stored</span><span>—</span></div>
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <div class="dl-meta"><small>Latency</small><strong id="pgLatency">—</strong></div>
+              <div class="dl-meta"><small>Active Model</small><strong id="pgActiveModel">auto</strong></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 4: LIVE UPDATES & CHANGELOG ==================== -->
+    <section class="page" id="page-updates">
+      <div class="section-head">
+        <div class="section-eyebrow">Real-Time Release Feed</div>
+        <h2>Updates &amp; <span class="gradient-text">Changelog</span></h2>
+        <p>Every new Windows &amp; Android release appears here automatically, with live SHA-256 verification and website-hosted download endpoints.</p>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:22px;">
+        <div class="tilt-card feat-card">
+          <div class="tilt-sheen"></div>
+          <div class="tilt-inner">
+            <h3 style="margin-bottom:8px;">Live Website Manifest (<code>/api/latest.json</code>)</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted); margin-bottom:10px;">
+              Your Windows &amp; Android apps poll this endpoint on your own domain to detect updates — zero direct GitHub redirects.
+            </p>
+            <div class="json-box" id="manifestPreview" style="max-height:220px;">Loading live manifest…</div>
+          </div>
+        </div>
+
+        <div class="tilt-card feat-card">
+          <div class="tilt-sheen"></div>
+          <div class="tilt-inner">
+            <h3 style="margin-bottom:8px;">🔐 SHA-256 Integrity Checker</h3>
+            <p style="font-size:0.84rem; color:var(--text-muted); margin-bottom:10px;">
+              Paste the SHA-256 hash of a downloaded file to verify it matches the official release signature.
+            </p>
+            <div class="field" style="margin-bottom:10px;">
+              <input id="shaVerifyInput" type="text" placeholder="Paste SHA-256 checksum to compare…" />
+            </div>
+            <button class="btn btn-primary btn-sm" id="shaVerifyBtn" type="button">Verify Checksum</button>
+            <p id="shaVerifyResult" style="margin-top:10px; font-size:0.84rem; font-weight:700;"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="timeline" id="releaseTimeline">
+        <div class="tilt-card rel-item"><div><strong>Loading live release history…</strong></div></div>
+      </div>
+    </section>
+
+    <!-- ==================== PAGE 5: SETUP & DOCS ==================== -->
+    <section class="page" id="page-setup">
+      <div class="section-head">
+        <div class="section-eyebrow">Easy Onboarding</div>
+        <h2>Setup <span class="gradient-text">PC &amp; Phone</span></h2>
+        <p>Follow these quick steps to get 100% real-world performance across Windows, Android, and your private Safe Data Vault.</p>
+      </div>
+
+      <div class="tabs">
+        <button class="nav-btn active" data-setup-tab="windows">🪟 Windows PC</button>
+        <button class="nav-btn" data-setup-tab="android">🤖 Android Phone</button>
+        <button class="nav-btn" data-setup-tab="updates">🔄 Website Auto-Update</button>
+      </div>
+
+      <div class="setup-panel" id="setup-windows">
+        <div class="grid-3">
+          <div class="tilt-card step-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+            <div class="step-num">1</div>
+            <h3>Install Without Admin</h3>
+            <p style="font-size:0.88rem; color:var(--text-muted);">Download <code>SINBHA-Setup.exe</code> from our Downloads page and run it — installs cleanly into your user profile.</p>
+          </div></div>
+          <div class="tilt-card step-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+            <div class="step-num">2</div>
+            <h3>Sign In &amp; Trust PC</h3>
+            <p style="font-size:0.88rem; color:var(--text-muted);">Log in with your verified account, enter your password once, and click the confirmation link in your email inbox.</p>
+          </div></div>
+          <div class="tilt-card step-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+            <div class="step-num">3</div>
+            <h3>Enjoy Tray &amp; Bird</h3>
+            <p style="font-size:0.88rem; color:var(--text-muted);">Keep SINBHA in the Windows system tray for instant flying bird reminders, remote app launch, and silent auto-updates.</p>
+          </div></div>
+        </div>
+      </div>
+
+      <div class="setup-panel" id="setup-android" style="display:none;">
+        <div class="grid-3">
+          <div class="tilt-card step-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+            <div class="step-num">1</div>
+            <h3>Install Signed APK</h3>
+            <p style="font-size:0.88rem; color:var(--text-muted);">Download <code>SINBHA.apk</code> right from this website and tap to install (allow "Install unknown apps" once).</p>
+          </div></div>
+          <div class="tilt-card step-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+            <div class="step-num">2</div>
+            <h3>Enable Overlay &amp; Accessibility</h3>
+            <p style="font-size:0.88rem; color:var(--text-muted);">Grant <strong>Display over other apps</strong> and turn on <strong>SINBHA Screen Agent</strong>. On Android 13+, tap App Info → ⋮ → <em>Allow restricted settings</em> first.</p>
+          </div></div>
+          <div class="tilt-card step-card"><div class="tilt-sheen"></div><div class="tilt-inner">
+            <div class="step-num">3</div>
+            <h3>Battery Unrestricted</h3>
+            <p style="font-size:0.88rem; color:var(--text-muted);">Set Battery to <strong>Unrestricted</strong> so HyperOS / OneUI / OxygenOS never kill SINBHA's background companion service.</p>
+          </div></div>
+        </div>
+      </div>
+
+      <div class="setup-panel" id="setup-updates" style="display:none;">
+        <div class="tilt-card feat-card">
+          <div class="tilt-sheen"></div>
+          <div class="tilt-inner">
+            <h3 style="margin-bottom:8px;">How Your App Stops Redirecting to GitHub</h3>
+            <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom:12px;">
+              Your Windows &amp; Android apps check this website directly for updates — never redirecting users to external release pages:
+            </p>
+            <div class="json-box" style="max-height:220px;">// Branded website update endpoints:
+WINDOWS_DOWNLOAD_URL = "https://sinbha.vercel.app/download/windows"
+ANDROID_DOWNLOAD_URL = "https://sinbha.vercel.app/download/android"
+VERSION_FEED_URL     = "https://sinbha.vercel.app/api/latest.json"
+
+// Every release updates this page automatically with SHA-256 verification.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Peaceful SINBHA Baby Elephant sitting by a small pastel pond in the bottom-left corner -->
+  <div class="elephant-pond-dock" aria-hidden="true">
+    <div class="pond-ripple"></div>
+    <img src="assets/elephant_pond.png" alt="SINBHA baby pink elephant relaxing beside a small sakura pond" />
+  </div>
+
+  <footer class="footer">
+    <strong>SINBHA Companion</strong> &bull; Private Safe Data Vault &bull; Windows, Android &amp; Web &bull; Branded Real-Time Updates
+  </footer>
+
+  <script src="scene3d.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

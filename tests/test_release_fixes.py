@@ -52,8 +52,10 @@ class TestReleaseFixesAndReliability(unittest.TestCase):
         res = self.client.get("/api/app/version-check")
         self.assertEqual(res.status_code, 200)
         data = res.json()
-        self.assertIn("sinbha-releases", data["download_url_android"])
-        self.assertIn("sinbha-releases", data["download_url_desktop"])
+        self.assertTrue(data["download_url_android"].endswith("/download/android"))
+        self.assertTrue(data["download_url_desktop"].endswith("/download/windows"))
+        self.assertNotIn("github.com", data["download_url_android"])
+        self.assertNotIn("github.com", data["download_url_desktop"])
         # Guard: min_version must never exceed latest_version
         self.assertFalse(is_semver_higher(data["min_version_android"], data["latest_version_android"]))
 
