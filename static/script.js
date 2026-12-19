@@ -322,6 +322,7 @@ document.addEventListener("DOMContentLoaded", () => {
     
     // Step M1+M2 Item 4: App-built action receipt
     let receiptHtml = "";
+    let proposalHtml = "";
     let displayText = text;
 
     if (actionReceipt && actionReceipt.tool) {
@@ -2892,10 +2893,10 @@ document.addEventListener("DOMContentLoaded", () => {
             current = "1.0.7";
           }
         } else {
-          // Web Client
-          current = "1.0.7";
+          // Web Client is always served live at the latest version from backend
           minRequired = data.min_version_desktop || "1.0.0";
           latestAvail = data.latest_version_desktop || "1.0.7";
+          current = latestAvail;
           downloadUrl = data.download_url_desktop || "https://github.com/kbtteja456-KBT/sinbha-releases/releases/latest/download/SINBHA-Setup.exe";
         }
 
