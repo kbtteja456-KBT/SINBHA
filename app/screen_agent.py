@@ -516,7 +516,7 @@ async def run_windows_ui_relay_loop(
                     + prev_ctx
                     + (f"PREVIOUS STEPS: {hist_str}\n" if hist_str else "")
                     + (f"INTERACTIVE ELEMENTS:\n{ui_elements}\n\n" if ui_elements else "")
-                    + f"VISIBLE TEXT:\n{visible_text[:2000]}"
+                    + f"VISIBLE TEXT:\n{visible_text[:950]}"
                 )
                 model_reply = await call_android_action_model(prompt_ctx, creds, platform_mode="windows")
                 chosen = parse_action_from_llm(model_reply)
@@ -584,7 +584,7 @@ async def run_windows_ui_relay_loop(
                 }
 
             update_screen_session(user_id, "laptop", win_title, clean_goal, step_desc, ui_elements[:400])
-            await asyncio.sleep(0.45)
+            await asyncio.sleep(0.25)
 
         return {"success": False, "status": "max_steps_exceeded", "step_count": max_steps, "message": f"Reached {max_steps} steps."}
     finally:

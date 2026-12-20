@@ -233,6 +233,18 @@ def get_client_ip(request: Request) -> str:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "127.0.0.1"
 
+# Short 30s volatile session cache for non-SQLite production DBs (cuts 1 Atlas RTT per request)
+_SESSION_CACHE: dict = {}
+_SESSION_CACHE_TTL = 30.0
+
+def _invalidate_session_cache(token: Optional[str] = None, user_id: Optional[int] = None):
+    if token:
+        _SESSION_CACHE.pop(token, None)
+    if user_id is not None:
+        stale = [k for k, v in _SESSION_CACHE.items() if (v[1] or {}).get("id") == user_id]
+        for k in stale:
+            _SESSION_CACHE.pop(k, None)
+
 async def get_current_user_optional(request: Request) -> Optional[dict]:
     """Retrieves logged-in user if session is valid; else returns None."""
     token = request.cookies.get(SESSION_COOKIE_NAME)
@@ -253,7 +265,16 @@ async def get_current_user_optional(request: Request) -> Optional[dict]:
             status_code=403,
             detail="Device command token scope is restricted strictly to device command endpoints (pending, command-status, heartbeat). Full user session required."
         )
-    return db.get_user_by_session(token)
+    if not getattr(db, "is_sqlite", False):
+        cached = _SESSION_CACHE.get(token)
+        if cached and (time.time() - cached[0]) < _SESSION_CACHE_TTL:
+            return cached[1]
+    user = db.get_user_by_session(token) if getattr(db, "is_sqlite", False) else await asyncio.to_thread(db.get_user_by_session, token)
+    if user and not getattr(db, "is_sqlite", False):
+        if len(_SESSION_CACHE) > 500:
+            _SESSION_CACHE.clear()
+        _SESSION_CACHE[token] = (time.time(), user)
+    return user
 
 async def get_current_user(request: Request) -> dict:
     """Dependency that enforces authenticated user. Rejects with 401 if not logged in."""
@@ -587,6 +608,7 @@ async def logout_endpoint(request: Request, response: Response):
         cmd_token = x_cmd_token.strip()
 
     if token:
+        _invalidate_session_cache(token=token)
         db.delete_session(token)
 
     if dev_token:
@@ -1097,6 +1119,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             active_provider=active_prov,
             all_settings=all_settings,
             raw_user_devices=user_devices_list,
+            initial_stopped=was_stopped,
         )
         if getattr(db, "is_sqlite", False):
             db.save_message(user_id, "user", user_msg)
@@ -1125,6 +1148,8 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
     ai_reply = agent_result.reply
     if getattr(db, "is_sqlite", False):
         db.save_message(user_id, "assistant", ai_reply)
+    elif background_tasks is not None:
+        background_tasks.add_task(db.save_message, user_id, "assistant", ai_reply)
     else:
         await asyncio.to_thread(db.save_message, user_id, "assistant", ai_reply)
 

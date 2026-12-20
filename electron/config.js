@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.40': [
+      '⚡ Major Speed Optimization: eliminated redundant 2nd AI round-trips on direct actions, added 30s session cache & background message saves on backend',
+      '🚀 Faster Android Quick Text & Sync via persistent HTTP/2 OkHttp connection pooling (no repeated TLS handshakes)',
+      '🏎️ Tighter prompt & Screen Agent budgets (`0.25s` step settle, compact screen context) for faster turn-by-turn phone & laptop automation'
+    ],
     '1.4.39': [
       '✅ Full Main-App Parity inside Bird Quick Text (Phone & Laptop): interactive ✓ Confirm / ✕ Cancel cards for reminders, tasks, and Screen/WhatsApp/Gmail confirmations right inside the floating bubble',
       '⏰ Instant Reminder Scheduling: "after 1min", "in 1 min", etc. preserve due alerts cleanly and sync alarms immediately upon confirmation',

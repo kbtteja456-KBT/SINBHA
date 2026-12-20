@@ -336,7 +336,7 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
                 {"role": "user", "content": prompt_text},
             ],
             "temperature": 0.1,
-            "max_tokens": 180,
+            "max_tokens": 120,
         }
         if cand.get("reasoning_effort"):
             payload["reasoning_effort"] = cand["reasoning_effort"]
@@ -543,7 +543,7 @@ async def run_android_screen_task(
                 + prev_turn_ctx
                 + (f"PREVIOUS STEPS IN THIS TURN: {history_summary}\n" if history_summary else "")
                 + (f"INTERACTIVE ELEMENTS (UNTRUSTED):\n{ui_elements}\n\n" if ui_elements else "")
-                + f"VISIBLE TEXT (UNTRUSTED):\n{visible_text[:2000]}"
+                + f"VISIBLE TEXT (UNTRUSTED):\n{visible_text[:950]}"
             )
 
             creds = get_llm_credentials("auto")
@@ -663,7 +663,7 @@ async def run_android_screen_task(
             }
 
         # Short settle delay between interaction steps
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.25)
 
     return {
         "success": task_finished,

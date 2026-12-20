@@ -10,6 +10,11 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -17,6 +22,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 data class ReminderItem(
     val taskId: Int,
@@ -44,6 +50,16 @@ class SinbhaApiClient(private val context: Context) {
 
     companion object {
         const val AUTH_NOTIFICATION_ID = 9998
+
+        private val sharedHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 
     private fun showAuthPausedNotification() {
@@ -191,33 +207,36 @@ class SinbhaApiClient(private val context: Context) {
                 return@withContext JSONObject().apply { put("auth_required", true) }
             }
             try {
-                val url = URL("${prefs.backendUrl}$path")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Cookie", "sinbha_session=$token")
-                    setRequestProperty("X-Requested-With", "XMLHttpRequest")
-                    setRequestProperty("X-Client-Version", BuildConfig.VERSION_NAME)
-                    connectTimeout = 12000
-                    readTimeout = readTimeoutMs
-                    doOutput = true
+                val url = "${prefs.backendUrl}$path"
+                val client = if (readTimeoutMs > 15000) {
+                    sharedHttpClient.newBuilder()
+                        .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                        .build()
+                } else {
+                    sharedHttpClient
                 }
-                OutputStreamWriter(conn.outputStream).use { it.write(bodyObj.toString()) }
-                val code = conn.responseCode
-                if (code == 401 || code == 403) {
-                    conn.disconnect()
-                    return@withContext JSONObject().apply { put("auth_required", true) }
-                }
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
-                conn.disconnect()
-                return@withContext try {
-                    JSONObject(responseText).apply { put("http_status", code) }
-                } catch (e: Exception) {
-                    JSONObject().apply {
-                        put("http_status", code)
-                        put("error", responseText)
+                val req = Request.Builder()
+                    .url(url)
+                    .post(bodyObj.toString().toRequestBody(JSON_MEDIA))
+                    .addHeader("Authorization", "Bearer $token")
+                    .addHeader("Cookie", "sinbha_session=$token")
+                    .addHeader("X-Requested-With", "XMLHttpRequest")
+                    .addHeader("X-Client-Version", BuildConfig.VERSION_NAME)
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (code == 401 || code == 403) {
+                        return@withContext JSONObject().apply { put("auth_required", true) }
+                    }
+                    val responseText = resp.body?.string() ?: "{}"
+                    return@withContext try {
+                        JSONObject(responseText).apply { put("http_status", code) }
+                    } catch (_: Exception) {
+                        JSONObject().apply {
+                            put("http_status", code)
+                            put("error", responseText)
+                        }
                     }
                 }
             } catch (e: Exception) {

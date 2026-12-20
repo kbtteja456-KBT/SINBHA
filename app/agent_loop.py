@@ -37,8 +37,8 @@ from app.llm_provider_config import (
 
 # Constants
 MAX_AGENT_STEPS = 5           # Max LLM round-trips per user message
-AGENT_TIMEOUT_SECONDS = 60    # Total wall-clock timeout for the entire agent loop
-LLM_CALL_TIMEOUT = 22         # Per-LLM-call timeout (fast failover if upstream stalls)
+AGENT_TIMEOUT_SECONDS = 45    # Total wall-clock timeout for the entire agent loop
+LLM_CALL_TIMEOUT = 12.0       # Fast per-LLM-call timeout so failover swaps without hanging
 
 _HTTP_CLIENTS_BY_LOOP: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
@@ -48,7 +48,7 @@ def _get_llm_http_client() -> httpx.AsyncClient:
     client = _HTTP_CLIENTS_BY_LOOP.get(loop)
     if client is None or getattr(client, "is_closed", False):
         client = httpx.AsyncClient(
-            timeout=LLM_CALL_TIMEOUT,
+            timeout=httpx.Timeout(LLM_CALL_TIMEOUT, connect=4.5),
             limits=httpx.Limits(max_keepalive_connections=16, max_connections=40),
         )
         _HTTP_CLIENTS_BY_LOOP[loop] = client
@@ -299,7 +299,7 @@ async def _call_llm_with_tools(
     elif provider == "gemini":
         headers["x-goog-api-key"] = creds.get("api_key", "")
 
-    actual_max_tokens = min(max_tokens, 300) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or max_tokens)
+    actual_max_tokens = min(max_tokens, 280) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or (360 if tools_list else max_tokens))
     payload = {
         "model": model,
         "messages": messages,
@@ -646,6 +646,7 @@ async def run_agent_loop(
     active_provider: Optional[str] = None,
     all_settings: Optional[dict] = None,
     raw_user_devices: Optional[list] = None,
+    initial_stopped: Optional[bool] = None,
 ) -> AgentResult:
     """
     Runs the agent loop:
@@ -663,7 +664,9 @@ async def run_agent_loop(
 
     # STOP check FIRST: must always work even if AI is disabled, capped, or missing API keys (Rule #11)
     is_stopped_early = False
-    if hasattr(db_module, "get_emergency_stopped") and db_module.get_emergency_stopped(user_id) is True:
+    if initial_stopped is not None:
+        is_stopped_early = bool(initial_stopped)
+    elif hasattr(db_module, "get_emergency_stopped") and db_module.get_emergency_stopped(user_id) is True:
         is_stopped_early = True
     elif hasattr(db_module, "is_emergency_stopped") and db_module.is_emergency_stopped(user_id) is True:
         is_stopped_early = True
@@ -726,10 +729,13 @@ async def run_agent_loop(
 
     messages = [{"role": "system", "content": system_prompt}]
 
-    # Add chat history (max 20 messages)
+    # Add compact recent chat history (last 6 messages, max 300 chars each to minimize TTFB & TPM)
     if chat_history:
-        for msg in chat_history[-10:]:
-            messages.append({"role": msg["role"], "content": msg["content"]})
+        for msg in chat_history[-6:]:
+            content_snip = str(msg.get("content", ""))
+            if len(content_snip) > 300:
+                content_snip = content_snip[:300] + "..."
+            messages.append({"role": msg["role"], "content": content_snip})
 
     # Add current user message
     messages.append({"role": "user", "content": user_message})
@@ -789,9 +795,11 @@ async def run_agent_loop(
     start_time = time.time()
 
     for step in range(MAX_AGENT_STEPS):
-        # STOP check: halt if emergency stop is triggered
+        # STOP check: skip duplicate DB read on step 0 when caller already verified stopped state
         is_stopped = False
-        if hasattr(db_module, "get_emergency_stopped"):
+        if step == 0 and initial_stopped is not None:
+            is_stopped = bool(initial_stopped)
+        elif hasattr(db_module, "get_emergency_stopped"):
             is_stopped = db_module.get_emergency_stopped(user_id)
         elif hasattr(db_module, "is_emergency_stopped"):
             is_stopped = db_module.is_emergency_stopped(user_id)
@@ -1223,12 +1231,17 @@ async def run_agent_loop(
             })
             tool_calls_log.append({"tool": tool_name, "args": args, "result": result, "step": step})
 
-            # Fast direct reply for standalone terminal device-launch actions (saves an extra LLM synthesis RTT)
+            # Fast direct reply for standalone terminal actions (saves redundant 2nd LLM synthesis RTT)
+            fast_terminal_tools = (
+                "open_app", "open_url", "open_settings",
+                "remember_fact", "send_note", "ring_phone",
+                "find_installed_app", "type_text", "press_keys", "get_device_status"
+            )
             if (
                 step == 0
                 and len(tool_calls) == 1
                 and not untrusted_content_read
-                and tool_name in ("open_app", "open_url", "open_settings")
+                and tool_name in fast_terminal_tools
                 and isinstance(result, dict)
                 and result.get("message")
                 and (
