@@ -909,6 +909,115 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         else:
             db.clear_pending_action(user_id)
 
+    # 3c. Check for pending confirmed tool execution (Text Skydive, Draft Reply, Send Note, Ring Phone, Browser, etc.)
+    if pending_mem and pending_mem["action_type"] == "confirm_tool":
+        lower_msg = user_msg.lower()
+        is_yes = bool(re.search(r"^(yes|yeah|yep|yup|sure|ok|okay|confirm|proceed|please|do it|run it|send|send it|ring it|go ahead)\b", lower_msg))
+        is_no = bool(re.search(r"^(no|nope|cancel|don't|nevermind|nah|stop|mat karo)\b", lower_msg))
+
+        if is_yes:
+            try:
+                p_info = json.loads(pending_mem["details"]) if pending_mem.get("details") else {}
+            except Exception:
+                p_info = {}
+            t_name = p_info.get("tool_name") or pending_mem.get("target_text") or ""
+            t_args = p_info.get("args") or {}
+            db.clear_pending_action(user_id)
+            db.save_message(user_id, "user", user_msg)
+
+            active_devs = [d for d in (all_user_devs or []) if d.get("status") not in ("revoked", "removed")]
+            confirm_tz = payload.timezone or user.get("timezone") or (all_settings or {}).get("timezone") or "UTC"
+            exec_ctx = {
+                "db": db,
+                "relay_manager": relay_manager,
+                "user_timezone": confirm_tz,
+                "user_email": user.get("email", ""),
+                "user_message": user_msg,
+                "user_devices": active_devs,
+                "raw_user_devices": active_devs,
+                "user_settings": all_settings or {},
+                "already_confirmed": True,
+            }
+
+            tool_res = {}
+            try:
+                if t_name == "draft_whatsapp_reply":
+                    from app.messages_assistant import send_approved_reply
+                    tool_res = await send_approved_reply(
+                        user_id=user_id,
+                        contact_name=p_info.get("contact") or t_args.get("contact_name", ""),
+                        approved_text=p_info.get("draft_text") or t_args.get("instruction", ""),
+                        relay_manager=relay_manager,
+                        target_device=t_args.get("target_device"),
+                    )
+                elif t_name == "draft_gmail_message":
+                    from app.official_data_tools import send_approved_email
+                    g_token = (all_settings or {}).get("google_access_token")
+                    tool_res = await send_approved_email(
+                        user_id=user_id,
+                        to=p_info.get("to") or t_args.get("to", ""),
+                        subject=p_info.get("subject") or t_args.get("subject", ""),
+                        body=p_info.get("body") or t_args.get("body", ""),
+                        draft_id=p_info.get("draft_id"),
+                        access_token=g_token,
+                    )
+                elif t_name == "remember_fact":
+                    new_fact_txt = p_info.get("new_fact") or t_args.get("fact", "")
+                    res_f = db.update_or_add_fact(user_id, new_fact_txt, t_args.get("category", "general"))
+                    tool_res = {"success": True, "message": f"Got it! Updated my memory: \"{new_fact_txt}\" 🐘", "result": res_f}
+                else:
+                    from app.agent_tools import default_registry
+                    tool_obj = default_registry.get(t_name)
+                    if tool_obj:
+                        tool_res = await tool_obj.handler(user_id, t_args, exec_ctx)
+                    else:
+                        tool_res = {"success": False, "message": f"Unknown tool '{t_name}'."}
+            except Exception as exc:
+                logger.error(f"Confirmed tool execution failed ({t_name}): {exc}", exc_info=True)
+                tool_res = {"success": False, "error": str(exc), "message": f"Could not finish {t_name.replace('_', ' ')}: {exc}"}
+
+            if isinstance(tool_res, dict):
+                reply = tool_res.get("message") or tool_res.get("summary") or (
+                    f"Done! Finished {t_name.replace('_', ' ')}." if tool_res.get("success") else f"Could not complete {t_name.replace('_', ' ')}."
+                )
+            else:
+                reply = str(tool_res)
+
+            receipt = None
+            if isinstance(tool_res, dict) and t_name in (
+                "android_screen_task", "screen_task", "open_app", "open_url", "open_settings",
+                "ring_phone", "send_note", "type_text", "press_keys", "draft_whatsapp_reply"
+            ):
+                receipt = {
+                    "status": tool_res.get("status") or ("succeeded" if tool_res.get("success") else "failed"),
+                    "device": tool_res.get("target_device") or t_args.get("target_device") or "device",
+                    "route": tool_res.get("route") or tool_res.get("method") or "accessibility",
+                    "evidence": tool_res.get("summary") or tool_res.get("evidence") or tool_res.get("error") or reply,
+                    "tool": t_name,
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }
+
+            db.save_message(user_id, "assistant", reply)
+            return JSONResponse({
+                "reply": reply,
+                "proposal": None,
+                "action_performed": t_name,
+                "step_log": tool_res.get("step_log", []) if isinstance(tool_res, dict) else [],
+                "action_receipt": receipt,
+            })
+        elif is_no:
+            db.save_message(user_id, "user", user_msg)
+            db.clear_pending_action(user_id)
+            reply = "Action cancelled 🐘"
+            db.save_message(user_id, "assistant", reply)
+            return JSONResponse({
+                "reply": reply,
+                "proposal": None,
+                "action_performed": "cancelled",
+            })
+        else:
+            db.clear_pending_action(user_id)
+
     # 4. Agent Tool-Calling Loop (Step C1) - prior history, facts, devices & settings already loaded in 1 RTT!
     if background_tasks is not None:
         background_tasks.add_task(db.log_audit, user_id, "CHAT_MESSAGE", f"User sent: '{user_msg[:80]}...'")
@@ -1049,11 +1158,15 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             }
         else:
             action_label = tool_name.replace("_", " ").title()
+            if tool_name == "android_screen_task":
+                action_label = "Phone Screen Task"
+            elif tool_name == "screen_task":
+                action_label = "Desktop Screen Task"
             task_proposal_obj = {
                 "type": f"confirm_{tool_name}",
                 "tool_name": tool_name,
                 "action_title": f"Confirm {action_label}",
-                "prompt": card.get("warning") or f"Confirm {action_label}?",
+                "prompt": card.get("warning") or card.get("message") or f"Confirm {action_label}?",
                 "message": card.get("message") or f"Run {action_label} with: {json.dumps(card.get('args', {}))}",
                 "details": card,
                 "args": card.get("args", {}),

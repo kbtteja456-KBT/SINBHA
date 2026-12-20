@@ -459,8 +459,8 @@ class SinbhaCompanionService : Service() {
                     prefs.lastError = e.message
                 }
 
-                // If WebSocket is active, poll less aggressively (every 5s); if disconnected, poll every 2s
-                val pollDelay = if (prefs.wsConnected) 5000L else 2000L
+                // If WebSocket is active, poll less aggressively (every 4s); if disconnected, poll every 1.2s
+                val pollDelay = if (prefs.wsConnected) 4000L else 1200L
                 delay(pollDelay)
             }
         }
@@ -468,7 +468,7 @@ class SinbhaCompanionService : Service() {
 
     /**
      * Step M1+M2 Item 3: Android launch verification.
-     * Waits up to 3.5s for accessibility service window-state change or foreground package.
+     * Waits up to 2.0s for accessibility service window-state change or foreground package.
      * Returns true only if verified; otherwise returns false (sent_not_verified).
      */
     private suspend fun verifyLaunchSuccess(targetPackage: String?, launchTime: Long): Boolean {
@@ -477,16 +477,16 @@ class SinbhaCompanionService : Service() {
             return false
         }
 
-        // Poll for window state change for up to 3500ms
+        // Poll for window state change for up to 2000ms
         val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 3500L) {
+        while (System.currentTimeMillis() - startTime < 2000L) {
             val (lastPkg, lastTime) = SinbhaAccessibilityService.getLastWindowStateChange()
             if (lastTime >= launchTime && lastPkg.isNotBlank()) {
                 if (targetPackage == null || lastPkg.equals(targetPackage, ignoreCase = true) || lastPkg.contains(targetPackage, ignoreCase = true)) {
                     return true
                 }
             }
-            delay(250L)
+            delay(120L)
         }
         return false
     }
@@ -558,8 +558,8 @@ class SinbhaCompanionService : Service() {
                             put("verified", verified)
                             put("status", finalOutcome)
                         }
-                        apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)
                         sendWsStatus(cmdId, finalOutcome, result = resObj)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj) }
                     } else if (launchResult.needsTap) {
                         finalOutcome = "needs_tap"
                         val resObj = JSONObject().apply {
@@ -571,8 +571,8 @@ class SinbhaCompanionService : Service() {
                             put("reason", "background launch blocked by Android OS")
                         }
                         val err = launchResult.error ?: "needs a tap"
-                        apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = err)
                         sendWsStatus(cmdId, "needs_tap", result = resObj, error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = err) }
                     } else {
                         val isNotInstalled = launchResult.status == "not_installed" ||
                                               launchResult.error?.contains("not installed", ignoreCase = true) == true ||
@@ -592,8 +592,8 @@ class SinbhaCompanionService : Service() {
                                 put("candidates", candArr)
                             }
                         }
-                        apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj, error = err)
                         sendWsStatus(cmdId, finalOutcome, result = resObj, error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj, error = err) }
                     }
                 }
                 "open_url" -> {
@@ -791,8 +791,8 @@ class SinbhaCompanionService : Service() {
                         val st = if (success) "succeeded" else (outcome.optString("status", "failed"))
                         finalOutcome = st
                         val err = outcome.optString("error", null)
-                        apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)
                         sendWsStatus(cmdId, st, result = outcome, error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
                     }
                 }
                 else -> {

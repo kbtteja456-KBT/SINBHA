@@ -451,8 +451,8 @@ async function checkPendingDesktopCommandsLoop() {
           let handlerName = 'electron:unknown';
 
           if (cmdId) {
-            // Report started with client timestamp
-            await fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
+            // Report started asynchronously so network RTT does not delay launching
+            fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
               body: JSON.stringify({ command_id: cmdId, device_id: devId, status: 'started', client_timestamp: timeReceived })
@@ -1005,9 +1005,9 @@ if (!gotTheLock) {
     setTimeout(checkDueRemindersLoop, 3000);
     setInterval(checkDueRemindersLoop, config.REMINDER_POLL_INTERVAL_SECONDS * 1000);
 
-    // Real-time remote command poller (2.0s loop for guaranteed sub-3s delivery)
-    setTimeout(checkPendingDesktopCommandsLoop, 1500);
-    setInterval(checkPendingDesktopCommandsLoop, 2000);
+    // Real-time remote command poller (1.0s loop for fast desktop delivery)
+    setTimeout(checkPendingDesktopCommandsLoop, 1000);
+    setInterval(checkPendingDesktopCommandsLoop, 1000);
 
     // Auto-update & What's New checks
     setupAutoUpdater();

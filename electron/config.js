@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.34': [
+      '🤖 Fixed "✓ Yes, proceed" confirmation cards so Phone Text Skydive, Draft WhatsApp Replies, and Screen Actions execute end-to-end when confirmed',
+      '⚡ Fixed HTTP 400 fallback issues across Groq + Gemini tool schemas and accelerated Text Skydive multi-step UI accuracy',
+      '🚀 Faster Android WebSocket acknowledgements & Windows desktop command pickup (non-blocking started status + 1s polling)'
+    ],
     '1.4.33': [
       '⚡ Faster AI replies, signup, and login via async email dispatch, parallel Safe Data Vault reads, and persistent LLM connections',
       '📱 Native phone keyboard restored in Android app (full emoji bar, suggestions, and proper send key)',

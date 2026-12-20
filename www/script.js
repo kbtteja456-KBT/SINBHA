@@ -665,8 +665,7 @@ document.addEventListener("DOMContentLoaded", () => {
           const input = document.getElementById("messageInput");
           if (input) {
             input.value = "yes, proceed";
-            const form = document.getElementById("chatForm");
-            if (form) form.dispatchEvent(new Event("submit"));
+            sendMessage();
           }
         });
 
@@ -675,6 +674,15 @@ document.addEventListener("DOMContentLoaded", () => {
           cancelBtn.disabled = true;
           const actionsDiv = card.querySelector(".task-action-actions");
           if (actionsDiv) actionsDiv.innerHTML = `<div class="task-proposal-resolved cancelled" style="color:#dc2626; font-size:0.88rem;">✕ Cancelled</div>`;
+          fetch("/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              message: "cancel",
+              tz_offset_minutes: new Date().getTimezoneOffset(),
+              timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+            })
+          }).catch(() => {});
         });
       }
     }

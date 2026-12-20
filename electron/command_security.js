@@ -273,7 +273,7 @@ async function verifyWindowOrProcessAppeared(expectedProcessNames, appNameHint =
   }
 
   const startTime = Date.now();
-  const pollInterval = 300;
+  const pollInterval = 150;
 
   while (Date.now() - startTime < maxWaitMs) {
     // 1. Check process list for candidate image names

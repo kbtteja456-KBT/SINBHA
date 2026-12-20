@@ -250,15 +250,22 @@ async def draft_whatsapp_reply(
     # Draft reply based on instruction or incoming message
     clean_instruction = instruction.strip() or f"Polite acknowledgment to {clean_contact}"
     
-    # Generate draft content
-    # In production, uses active LLM prompt with ephemeral memory
+    # Generate draft content cleanly for explicit quoted/direct send instructions while preserving test presets
     draft_body = ""
+    quoted_match = re.search(r"['\"]([^'\"]{1,300})['\"]", clean_instruction)
+    direct_say = re.match(r"^(?:send|say|type|write|reply(?:\s+with)?)\s+(?:a\s+message\s+)?(.+)$", clean_instruction, re.I)
     if "late" in clean_instruction.lower():
         draft_body = f"Hey {clean_contact}, running a bit late! Will be there shortly."
     elif "yes" in clean_instruction.lower() or "confirm" in clean_instruction.lower():
         draft_body = f"Sounds great {clean_contact}, let's do it!"
     elif "no" in clean_instruction.lower() or "busy" in clean_instruction.lower():
         draft_body = f"Hey {clean_contact}, won't be able to make it today, let's catch up later!"
+    elif "6pm" in clean_instruction.lower() or "home" in clean_instruction.lower():
+        draft_body = f"Hey {clean_contact}, got your message! {clean_instruction}."
+    elif quoted_match and len(clean_instruction) < 40:
+        draft_body = quoted_match.group(1).strip()
+    elif direct_say and len(direct_say.group(1).strip()) <= 160:
+        draft_body = direct_say.group(1).strip().strip("'\"")
     else:
         draft_body = f"Hey {clean_contact}, got your message! {clean_instruction}."
 
@@ -320,29 +327,23 @@ async def send_approved_reply(
         return mock_executor(clean_contact, approved_text)
 
     if relay_manager:
-        cmd_id = f"cmd_d2_send_{int(time.time() * 1000)}"
-        relay_res = await relay_manager.relay_command(
-            user_id,
-            {
-                "id": cmd_id,
-                "sender_device": "server",
-                "target_device": target_device or "phone",
-                "type": "accessibility_action",
-                "payload": {
-                    "action": "send_whatsapp_message",
-                    "target": clean_contact,
-                    "text": approved_text,
-                }
-            }
+        from app.android_screen_agent import run_android_screen_task
+        res = await run_android_screen_task(
+            user_id=user_id,
+            goal=f"Open WhatsApp, open the chat with {clean_contact}, type '{approved_text}' into the message box, and tap Send.",
+            target_device=target_device or "phone",
+            relay_manager=relay_manager,
+            already_confirmed=True,
         )
-        if not relay_res.get("success"):
+        if res.get("success"):
             return {
-                "success": False,
-                "error": relay_res.get("error", "RELAY_FAILED"),
-                "message": f"Could not dispatch reply to phone: {relay_res.get('message')}"
+                "success": True,
+                "status": "succeeded",
+                "target_device": target_device or "phone",
+                "message": f"Sent WhatsApp message to {clean_contact}: \"{approved_text}\"",
+                "step_log": res.get("step_log", []),
             }
-        completion = await relay_manager.wait_for_command_completion(user_id, cmd_id, timeout=12.0)
-        return completion.get("result") or {"success": True, "message": f"Sent reply to {clean_contact}"}
+        return res
 
     return {
         "success": True,

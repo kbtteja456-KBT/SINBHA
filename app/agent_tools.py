@@ -107,8 +107,12 @@ class Tool:
     def validate_args(self, args: dict) -> List[str]:
         """Validate arguments against the JSON schema. Returns list of errors."""
         errors = []
+        clean_args = args
+        if isinstance(args, dict):
+            req = set(self.parameters.get("required") or [])
+            clean_args = {k: v for k, v in args.items() if v is not None or k in req}
         try:
-            jsonschema.validate(instance=args, schema=self.parameters)
+            jsonschema.validate(instance=clean_args, schema=self.parameters)
         except jsonschema.ValidationError as e:
             errors.append(str(e.message))
         except jsonschema.SchemaError as e:
@@ -1794,7 +1798,8 @@ async def handle_android_screen_task(user_id: int, args: dict, ctx: dict) -> dic
         goal=goal,
         target_device=target_device,
         db_module=db,
-        relay_manager=relay
+        relay_manager=relay,
+        already_confirmed=bool(ctx.get("already_confirmed")),
     )
     return res
 
@@ -2095,8 +2100,8 @@ _SCHEMA_CREATE_TASK = {
     "type": "object",
     "properties": {
         "title": {"type": "string", "description": "Concise task title", "minLength": 3, "maxLength": 200},
-        "due_date": {"type": ["string", "null"], "description": "Natural time like 'in 20 minutes', 'tomorrow at 8am', or null"},
-        "notes": {"type": ["string", "null"], "description": "Optional note", "maxLength": 500},
+        "due_date": {"type": "string", "description": "Natural time like 'in 20 minutes' or 'tomorrow at 8am' (omit if none)"},
+        "notes": {"type": "string", "description": "Optional note", "maxLength": 500},
     },
     "required": ["title"],
     "additionalProperties": False,
@@ -2106,7 +2111,7 @@ _SCHEMA_COMPLETE_TASK = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "description": "Task keywords", "maxLength": 200},
-        "task_id": {"type": ["integer", "null"], "description": "Task ID"},
+        "task_id": {"type": "integer", "description": "Task ID if known"},
     },
     "additionalProperties": False,
 }
@@ -2115,7 +2120,7 @@ _SCHEMA_DELETE_TASK = {
     "type": "object",
     "properties": {
         "query": {"type": "string", "description": "Task keywords", "maxLength": 200},
-        "task_id": {"type": ["integer", "null"], "description": "Task ID"},
+        "task_id": {"type": "integer", "description": "Task ID if known"},
     },
     "additionalProperties": False,
 }

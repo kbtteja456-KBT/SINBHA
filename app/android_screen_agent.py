@@ -149,6 +149,10 @@ def parse_action_from_llm(text: str) -> dict:
         pkg = m.group(1) if m else "com.google.android.youtube"
         return {"action": "open_app", "package": pkg}
 
+    if "action: error" in lower:
+        m = re.search(r"message=(.+)$", text)
+        return {"action": "_error", "message": m.group(1).strip() if m else "Screen agent model failed"}
+
     if "finished" in lower or "goal achieved" in lower or "done" in lower:
         return {"action": "finished", "summary": text[:200]}
 
@@ -156,58 +160,131 @@ def parse_action_from_llm(text: str) -> dict:
     return {"action": "finished", "summary": "Task completed"}
 
 
+# Friendly name -> Android package lookup so open_app works with names or package IDs
+COMMON_ANDROID_PACKAGES = {
+    "youtube": "com.google.android.youtube",
+    "whatsapp": "com.whatsapp",
+    "instagram": "com.instagram.android",
+    "snapchat": "com.snapchat.android",
+    "spotify": "com.spotify.music",
+    "chrome": "com.android.chrome",
+    "gmail": "com.google.android.gm",
+    "maps": "com.google.android.apps.maps",
+    "settings": "com.android.settings",
+    "camera": "com.android.camera",
+    "files": "com.google.android.documentsui",
+    "calculator": "com.google.android.calculator",
+    "telegram": "org.telegram.messenger",
+}
+
+
+def _resolve_android_package(raw_target: str) -> str:
+    t = (raw_target or "").strip()
+    if "." in t and " " not in t:
+        return t
+    return COMMON_ANDROID_PACKAGES.get(t.lower(), t)
+
+
+def _format_interactive_elements(nodes: list, max_items: int = 35) -> str:
+    lines = []
+    for n in nodes or []:
+        if not isinstance(n, dict):
+            continue
+        is_click = bool(n.get("is_clickable") or n.get("clickable"))
+        is_edit = bool(n.get("is_editable") or "edittext" in str(n.get("class") or n.get("role") or "").lower())
+        if not (is_click or is_edit):
+            continue
+        txt = (n.get("text") or "").strip()
+        desc = (n.get("content_desc") or "").strip()
+        label = txt or desc
+        if not label:
+            continue
+        b = n.get("bounds") or {}
+        xy = f" ({b.get('center_x')},{b.get('center_y')})" if b.get("center_x") is not None else ""
+        tag = "[INPUT]" if is_edit else "[CLICK]"
+        lines.append(f"{tag} {label[:80]}{xy}")
+        if len(lines) >= max_items:
+            break
+    return "\n".join(lines)
+
+
 async def call_android_action_model(prompt_text: str, creds: Optional[dict]) -> str:
     """
-    Sends screen observation prompt to active LLM.
-    Zero local disk persistence.
+    Sends screen observation prompt to active LLM chain (Groq -> Gemini -> OpenRouter).
+    Reuses persistent HTTP client and falls back cleanly on errors/429s instead of falsely claiming finished.
     """
-    if not creds or not creds.get("api_key"):
-        return "ACTION: finished | summary=Completed step"
+    from app.llm_provider_config import build_ordered_provider_chain
+    from app.agent_loop import _get_llm_http_client
 
-    headers = {
-        "Authorization": f"Bearer {creds['api_key']}",
-        "Content-Type": "application/json",
-    }
-    if creds.get("provider") == "openrouter":
-        headers["HTTP-Referer"] = "http://localhost:8080"
-        headers["X-Title"] = "SINBHA Android Screen Agent"
+    chain = build_ordered_provider_chain("auto")
+    if creds and creds.get("api_key"):
+        # Prioritize caller-provided creds first, then remaining fallbacks
+        seen = {(creds.get("provider"), creds.get("model"))}
+        ordered = [creds] + [c for c in chain if (c.get("provider"), c.get("model")) not in seen]
+    else:
+        ordered = chain
 
-    payload = {
-        "model": creds.get("model", "llama-3.3-70b-versatile"),
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are SINBHA Android Screen Agent. You observe the accessibility node tree "
-                    "and select exactly ONE atomic action to make progress toward the user's goal.\n"
-                    "Available actions:\n"
-                    "- tap_element: target=\"<label>\"\n"
-                    "- tap_coordinates: x=<num>, y=<num>\n"
-                    "- type_text: text=\"<content>\"\n"
-                    "- scroll_forward\n"
-                    "- scroll_backward\n"
-                    "- press_back\n"
-                    "- press_home\n"
-                    "- open_app: package=\"<pkg>\"\n"
-                    "- finished: summary=\"<explanation>\"\n"
-                    "Output format: JSON block ```json {\"action\": \"...\", ...} ``` or line format ACTION: <action> | <args>."
-                )
-            },
-            {"role": "user", "content": prompt_text}
-        ],
-        "temperature": 0.1,
-        "max_tokens": 200,
-    }
+    if not ordered:
+        return "ACTION: error | message=No AI credentials configured for screen agent"
 
-    try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.post(creds["endpoint"], headers=headers, json=payload)
-        if resp.status_code == 200:
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
-    except Exception:
-        pass
-    return "ACTION: finished | summary=Completed step"
+    sys_msg = (
+        "You are SINBHA Android Screen Agent (Text Skydive). You see the current app, interactive UI elements, "
+        "and visible screen text, and choose EXACTLY ONE atomic next action toward the user's goal.\n"
+        "Available actions:\n"
+        "- open_app: package=\"<android package or app name>\"\n"
+        "- tap_element: target=\"<exact label or content_desc>\"\n"
+        "- tap_coordinates: x=<num>, y=<num>\n"
+        "- type_text: text=\"<content>\"\n"
+        "- scroll_forward\n"
+        "- scroll_backward\n"
+        "- press_back\n"
+        "- press_home\n"
+        "- finished: summary=\"<short explanation of what was done>\"\n"
+        "Rules: 1) If target app is not open yet, call open_app first. "
+        "2) Before typing into a search/chat box, tap the search icon or input field if no editable [INPUT] is active. "
+        "3) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search\"}."
+    )
+
+    client = _get_llm_http_client()
+    last_err = "unknown"
+    for cand in ordered:
+        provider = cand.get("provider", "groq").lower()
+        headers = {
+            "Authorization": f"Bearer {cand.get('api_key', '')}",
+            "Content-Type": "application/json",
+        }
+        if provider == "openrouter":
+            headers["HTTP-Referer"] = "http://localhost:8080"
+            headers["X-Title"] = "SINBHA Android Screen Agent"
+        elif provider == "gemini":
+            headers["x-goog-api-key"] = cand.get("api_key", "")
+
+        payload = {
+            "model": cand.get("model", "openai/gpt-oss-20b"),
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": prompt_text},
+            ],
+            "temperature": 0.1,
+            "max_tokens": 180,
+        }
+        if cand.get("reasoning_effort"):
+            payload["reasoning_effort"] = cand["reasoning_effort"]
+
+        try:
+            resp = await client.post(cand["endpoint"], headers=headers, json=payload)
+            if resp.status_code == 200:
+                data = resp.json()
+                content = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
+                if content:
+                    return content
+                last_err = "empty_response"
+            else:
+                last_err = f"HTTP {resp.status_code}"
+        except Exception as e:
+            last_err = str(e)
+
+    return f"ACTION: error | message=Screen action model failed ({last_err})"
 
 
 async def run_android_screen_task(
@@ -220,6 +297,7 @@ async def run_android_screen_task(
     relay_manager=None,
     mock_tree_provider=None,
     mock_action_executor=None,
+    already_confirmed: bool = False,
 ) -> dict:
     """
     Step D1 Android Screen Agent execution loop:
@@ -377,13 +455,15 @@ async def run_android_screen_task(
         if mock_action_executor:
             chosen_action = mock_action_executor(current_step, tree_data)
         else:
-            # Construct model prompt
+            # Construct model prompt with structured interactive elements + visible text
+            ui_elements = _format_interactive_elements(tree_data.get("nodes", []))
+            history_summary = "; ".join(f"{s['action']}: {s['details']}" for s in step_log[-4:])
             prompt_context = (
                 f"GOAL: {clean_goal}\n"
                 f"CURRENT APP: {active_package}\n"
-                f"SCREEN CONTENT (UNTRUSTED DATA):\n{visible_text[:3000]}\n\n"
-                "Choose ONE action: tap_element(target), tap_coordinates(x, y), type_text(text), "
-                "scroll_forward, scroll_backward, press_back, press_home, open_app(package), or finished(summary)."
+                + (f"PREVIOUS STEPS: {history_summary}\n" if history_summary else "")
+                + (f"INTERACTIVE ELEMENTS (UNTRUSTED):\n{ui_elements}\n\n" if ui_elements else "")
+                + f"VISIBLE TEXT (UNTRUSTED):\n{visible_text[:2000]}"
             )
 
             creds = get_llm_credentials("auto")
@@ -391,6 +471,17 @@ async def run_android_screen_task(
             chosen_action = parse_action_from_llm(model_reply)
 
         act_type = chosen_action.get("action", "finished")
+        if act_type == "_error":
+            return {
+                "success": False,
+                "status": "model_error",
+                "error": "ACTION_MODEL_FAILED",
+                "message": chosen_action.get("message") or "Could not determine next screen action.",
+                "step_log": step_log,
+            }
+
+        if act_type == "open_app" and chosen_action.get("package"):
+            chosen_action["package"] = _resolve_android_package(chosen_action["package"])
 
         # Step E: Handle Task Completion
         if act_type == "finished":
@@ -408,7 +499,7 @@ async def run_android_screen_task(
         target_str = f"{chosen_action.get('target', '')} {chosen_action.get('text', '')}".lower()
         is_gated = any(verb in target_str or verb in act_type for verb in GATED_ACTION_VERBS)
 
-        if is_gated:
+        if is_gated and not already_confirmed:
             step_log.append({
                 "step": current_step,
                 "action": act_type,
