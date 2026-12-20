@@ -324,7 +324,9 @@ def build_ordered_provider_chain(
     # 3. Google AI Studio (Fallback 1)
     has_gemini = bool(gemini_key and gemini_key != "your_gemini_api_key_here")
     if has_gemini and "gemini" not in disabled_set and not telemetry.is_locked_out("gemini"):
-        gemini_model = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+        gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        if gemini_model == "gemini-3.8-flash":
+            gemini_model = "gemini-2.5-flash"
         chain.append({
             "provider": "gemini",
             "api_key": gemini_key,

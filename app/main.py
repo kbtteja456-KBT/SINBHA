@@ -714,24 +714,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             "proposal": None
         })
 
-    # Batch 1: Run daily quota counts + single pending-action lookup + emergency_stopped check concurrently!
-    user_today, global_today, pending_act, was_stopped = await _run_db_reads(
-        (db.get_user_today_message_count, user_id),
-        (db.get_global_today_message_count,),
-        (db.get_pending_action, user_id),
-        (db.get_emergency_stopped, user_id),
-    )
-    allowed, friendly_notice = check_ai_usage_caps(user_today, global_today)
-    if not allowed:
-        db.save_message(user_id, "user", user_msg)
-        db.save_message(user_id, "assistant", friendly_notice)
-        return JSONResponse({
-            "reply": friendly_notice,
-            "proposal": None
-        })
-
-    
-    # RULE 3 & 7: STOP check comes FIRST (Per-User)
+    # RULE 3 & 7: STOP check comes FIRST (Per-User, before any DB reads or usage caps!)
     if user_msg.upper() == "STOP":
         db.set_emergency_stopped(user_id, True)
         db.save_message(user_id, "user", user_msg)
@@ -747,6 +730,26 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             "reply": stop_reply,
             "proposal": None,
             "stopped": True
+        })
+
+    # Single Parallel Read Batch: fetch quota, pending action, stop flag, history, facts, devices, settings in 1 RTT!
+    user_today, global_today, pending_act, was_stopped, recent_history, current_facts, all_user_devs, all_settings = await _run_db_reads(
+        (db.get_user_today_message_count, user_id),
+        (db.get_global_today_message_count,),
+        (db.get_pending_action, user_id),
+        (db.get_emergency_stopped, user_id),
+        (db.get_recent_messages, user_id, 10),
+        (db.get_all_facts, user_id),
+        (db.get_user_devices, user_id),
+        (db.get_all_settings, user_id),
+    )
+    allowed, friendly_notice = check_ai_usage_caps(user_today, global_today)
+    if not allowed:
+        db.save_message(user_id, "user", user_msg)
+        db.save_message(user_id, "assistant", friendly_notice)
+        return JSONResponse({
+            "reply": friendly_notice,
+            "proposal": None
         })
 
     # If stopped previously and user sends a normal message, automatically resume
@@ -906,15 +909,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         else:
             db.clear_pending_action(user_id)
 
-    # 4. Agent Tool-Calling Loop (Step C1)
-    # Batch 2: Fetch prior chat history, saved facts, devices, and user settings concurrently BEFORE saving new turn!
-    recent_history, current_facts, all_user_devs, all_settings = await _run_db_reads(
-        (db.get_recent_messages, user_id, 10),
-        (db.get_all_facts, user_id),
-        (db.get_user_devices, user_id),
-        (db.get_all_settings, user_id),
-    )
-
+    # 4. Agent Tool-Calling Loop (Step C1) - prior history, facts, devices & settings already loaded in 1 RTT!
     if background_tasks is not None:
         background_tasks.add_task(db.log_audit, user_id, "CHAT_MESSAGE", f"User sent: '{user_msg[:80]}...'")
     else:

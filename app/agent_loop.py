@@ -307,7 +307,7 @@ async def _call_llm_with_tools(
     elif provider == "gemini":
         headers["x-goog-api-key"] = creds.get("api_key", "")
 
-    actual_max_tokens = min(max_tokens, 300) if provider == "openrouter" else max_tokens
+    actual_max_tokens = min(max_tokens, 300) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or max_tokens)
     payload = {
         "model": model,
         "messages": messages,
@@ -689,20 +689,23 @@ async def run_agent_loop(
         # Determine tools to pass: in step > 0 when an action tool was already executed,
         # omit the heavy tools schema during reply synthesis to save ~4000 tokens per call.
         current_tools = tools_list
+        call_creds = creds
         if step > 0 and tool_calls_log:
             last_tool = tool_calls_log[-1].get("tool")
             if last_tool not in ("find_installed_app", "search_web", "fetch_page", "get_inbox_notifications", "list_devices"):
                 current_tools = None
+                call_creds = {**creds, "_synth_max_tokens": 240}
 
         # Call LLM
-        llm_result = await _call_llm_with_tools(messages, current_tools, creds)
+        llm_result = await _call_llm_with_tools(messages, current_tools, call_creds)
 
         # Step C2.7 Item 5: If LLM returns an empty or failed answer, retry automatically with second model/provider
         if not llm_result["success"]:
             fallback_candidates = _get_fallback_candidates(creds)
             for fallback_creds in fallback_candidates:
                 logger.info(f"LLM call failed with {llm_result.get('error')}; retrying with fallback {fallback_creds.get('provider')}/{fallback_creds.get('model')}")
-                fallback_result = await _call_llm_with_tools(messages, current_tools, fallback_creds)
+                fb_call_creds = {**fallback_creds, "_synth_max_tokens": 240} if current_tools is None else fallback_creds
+                fallback_result = await _call_llm_with_tools(messages, current_tools, fb_call_creds)
                 if fallback_result["success"]:
                     llm_result = fallback_result
                     creds = fallback_creds

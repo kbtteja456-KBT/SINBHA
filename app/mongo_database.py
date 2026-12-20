@@ -16,6 +16,8 @@ import os
 import re
 import json
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any, Tuple
 from urllib.parse import urlparse
@@ -37,6 +39,38 @@ _client: Optional[MongoClient] = None
 _db = None
 _db_name: str = "sinbha"
 _current_uri: str = ""
+
+_ID_BLOCK_SIZE = 25
+_id_lock = threading.Lock()
+_id_pools: Dict[str, List[int]] = {}  # counter_name -> [next_val, max_val]
+
+_SESSION_CACHE_TTL = 8.0
+_session_cache_lock = threading.Lock()
+_session_cache: Dict[str, Tuple[float, dict]] = {}  # token -> (cached_at, user_dict)
+
+_GLOBAL_COUNT_TTL = 20.0
+_global_count_lock = threading.Lock()
+_global_count_cache: Optional[Tuple[float, str, int]] = None  # (cached_at, utc_day, count)
+
+
+def _clear_runtime_caches():
+    global _global_count_cache
+    with _id_lock:
+        _id_pools.clear()
+    with _session_cache_lock:
+        _session_cache.clear()
+    with _global_count_lock:
+        _global_count_cache = None
+
+
+def _invalidate_session_cache(token: Optional[str] = None, user_id: Optional[int] = None):
+    with _session_cache_lock:
+        if token is not None:
+            _session_cache.pop(token, None)
+        if user_id is not None:
+            dead = [k for k, (_, u) in _session_cache.items() if u.get("id") == user_id]
+            for k in dead:
+                _session_cache.pop(k, None)
 
 
 def utc_now() -> datetime:
@@ -107,6 +141,7 @@ def configure_mongo(uri: str, db_name: Optional[str] = None) -> None:
         kwargs["tlsCAFile"] = certifi.where()
     _client = MongoClient(uri, **kwargs)
     _db = _client[_db_name]
+    _clear_runtime_caches()
 
 
 def set_mongo_client(client, db_name: str = "sinbha_test") -> None:
@@ -116,6 +151,7 @@ def set_mongo_client(client, db_name: str = "sinbha_test") -> None:
     _db_name = db_name
     _current_uri = "injected://"
     _db = client[db_name]
+    _clear_runtime_caches()
 
 
 def get_db():
@@ -129,14 +165,23 @@ def get_db():
 
 
 def _next_id(counter_name: str) -> int:
-    db = get_db()
-    doc = db.counters.find_one_and_update(
-        {"_id": counter_name},
-        {"$inc": {"seq": 1}},
-        upsert=True,
-        return_document=ReturnDocument.AFTER,
-    )
-    return int(doc["seq"])
+    with _id_lock:
+        pool = _id_pools.get(counter_name)
+        if pool and pool[0] <= pool[1]:
+            val = pool[0]
+            pool[0] += 1
+            return val
+        db = get_db()
+        doc = db.counters.find_one_and_update(
+            {"_id": counter_name},
+            {"$inc": {"seq": _ID_BLOCK_SIZE}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        hi = int(doc["seq"])
+        lo = hi - _ID_BLOCK_SIZE + 1
+        _id_pools[counter_name] = [lo + 1, hi]
+        return lo
 
 
 def init_db() -> None:
@@ -406,18 +451,26 @@ def create_session(user_id: int) -> str:
 def get_user_by_session(token: str) -> Optional[dict]:
     if not token:
         return None
+    now_mono = time.monotonic()
+    with _session_cache_lock:
+        cached = _session_cache.get(token)
+        if cached and (now_mono - cached[0]) < _SESSION_CACHE_TTL:
+            return dict(cached[1])
     db = get_db()
     sess = db.sessions.find_one({"session_token": token})
     if not sess:
+        _invalidate_session_cache(token=token)
         return None
     exp = _as_utc(sess.get("expires_at"))
     if exp and utc_now() > exp:
         db.sessions.delete_one({"session_token": token})
+        _invalidate_session_cache(token=token)
         return None
     user = db.users.find_one({"id": sess["user_id"]})
     if not user:
+        _invalidate_session_cache(token=token)
         return None
-    return {
+    res = {
         "id": user["id"],
         "email": user["email"],
         "is_admin": bool(user.get("is_admin")),
@@ -425,14 +478,21 @@ def get_user_by_session(token: str) -> Optional[dict]:
         "timezone": user.get("timezone") or "UTC",
         "is_verified": bool(user.get("is_verified")),
     }
+    with _session_cache_lock:
+        if len(_session_cache) > 512:
+            _session_cache.clear()
+        _session_cache[token] = (now_mono, dict(res))
+    return res
 
 
 def delete_session(token: str):
     if token:
+        _invalidate_session_cache(token=token)
         get_db().sessions.delete_one({"session_token": token})
 
 
 def delete_all_user_sessions(user_id: int):
+    _invalidate_session_cache(user_id=user_id)
     get_db().sessions.delete_many({"user_id": user_id})
 
 
@@ -470,6 +530,7 @@ def verify_email_with_token(token: str) -> Tuple[bool, str, Optional[int]]:
         {"id": user["id"]},
         {"$set": {"is_verified": True, "verification_token": None, "verification_token_expires_at": None}},
     )
+    _invalidate_session_cache(user_id=user["id"])
     log_audit(user["id"], "EMAIL_VERIFIED", f"Email '{user['email']}' verified successfully.")
     return True, "Email verified successfully!", user["id"]
 
@@ -751,10 +812,12 @@ def change_user_password(user_id: int, old_password: str, new_password: str) -> 
     db.users.update_one({"id": user_id}, {"$set": {"password_hash": hash_password(new_password)}})
     db.sessions.delete_many({"user_id": user_id})
     db.device_tokens.delete_many({"user_id": user_id})
+    _invalidate_session_cache(user_id=user_id)
     log_audit(user_id, "PASSWORD_CHANGED", "Password successfully updated; all sessions and device tokens invalidated.")
 
 
 def delete_user_account(user_id: int):
+    _invalidate_session_cache(user_id=user_id)
     db = get_db()
     user = db.users.find_one({"id": user_id})
     if user:
@@ -799,11 +862,21 @@ def get_user_today_message_count(user_id: int) -> int:
 
 
 def get_global_today_message_count() -> int:
+    global _global_count_cache
+    now_mono = time.monotonic()
+    day_key = utc_now().strftime("%Y-%m-%d")
+    with _global_count_lock:
+        if _global_count_cache and _global_count_cache[1] == day_key and (now_mono - _global_count_cache[0]) < _GLOBAL_COUNT_TTL:
+            return _global_count_cache[2]
     today_start = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
-    return int(get_db().messages.count_documents({"role": "user", "timestamp": {"$gte": today_start}}))
+    cnt = int(get_db().messages.count_documents({"role": "user", "timestamp": {"$gte": today_start}}))
+    with _global_count_lock:
+        _global_count_cache = (now_mono, day_key, cnt)
+    return cnt
 
 
 def save_message(user_id: int, role: str, content: str) -> dict:
+    global _global_count_cache
     msg_id = _next_id("messages")
     get_db().messages.insert_one({
         "id": msg_id,
@@ -812,6 +885,11 @@ def save_message(user_id: int, role: str, content: str) -> dict:
         "content": encrypt_text(content),
         "timestamp": utc_now(),
     })
+    if role == "user":
+        day_key = utc_now().strftime("%Y-%m-%d")
+        with _global_count_lock:
+            if _global_count_cache and _global_count_cache[1] == day_key:
+                _global_count_cache = (_global_count_cache[0], day_key, _global_count_cache[2] + 1)
     return {"id": msg_id, "user_id": user_id, "role": role, "content": content}
 
 
@@ -1275,6 +1353,7 @@ def get_user_display_name(user_id: int) -> str:
 
 
 def set_emergency_stopped(user_id: int, stopped: bool) -> None:
+    _invalidate_session_cache(user_id=user_id)
     res = get_db().users.update_one({"id": user_id}, {"$set": {"emergency_stopped": 1 if stopped else 0}})
     if res.matched_count > 0:
         log_audit(

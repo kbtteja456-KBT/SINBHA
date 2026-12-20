@@ -63,6 +63,9 @@ class CommandRelayManager:
 
         # User notifications buffer: user_id -> List[dict] (max 25, in-memory volatile notifications)
         self.user_notifications: Dict[int, List[dict]] = {}
+        # Instant command completion wakeup events (0ms vs polling DB every 120ms)
+        self._command_events: Dict[str, tuple] = {}  # cmd_id -> (asyncio.AbstractEventLoop, asyncio.Event)
+        self._command_terminal_cache: Dict[str, dict] = {}
 
         # Late confirmation handlers (Step C2.7 Item 2): command_id -> dict
         self.late_confirmation_handlers: Dict[str, dict] = {}
@@ -317,17 +320,37 @@ class CommandRelayManager:
             "error": error,
         }
 
-        # Log audit of status change
-        db.log_audit(
-            user_id,
-            "DEVICE_COMMAND_STATUS",
-            json.dumps({
-                "command_id": cmd_id,
-                "status": status,
-                "has_result": bool(result),
-                "error": error,
-            })
-        )
+        # Instant wakeup for any awaiting wait_for_command_completion coroutine
+        if status in ("succeeded", "failed", "executed", "needs_tap", "not_installed"):
+            self._command_terminal_cache[cmd_id] = entry
+            ev_pair = self._command_events.get(cmd_id)
+            if ev_pair:
+                loop, ev = ev_pair
+                try:
+                    if not loop.is_closed():
+                        loop.call_soon_threadsafe(ev.set)
+                except Exception:
+                    pass
+
+        # Log audit of status change (non-blocking when inside active event loop)
+        def _write_audit():
+            db.log_audit(
+                user_id,
+                "DEVICE_COMMAND_STATUS",
+                json.dumps({
+                    "command_id": cmd_id,
+                    "status": status,
+                    "has_result": bool(result),
+                    "error": error,
+                })
+            )
+        if not getattr(db, "is_sqlite", False):
+            try:
+                asyncio.get_running_loop().create_task(asyncio.to_thread(_write_audit))
+            except RuntimeError:
+                _write_audit()
+        else:
+            _write_audit()
 
         # Step C2.7 & C2.8 Item 2: Late Confirmations
         # If result arrives after wait window (or command was marked timed_out), update earlier chat message
@@ -400,16 +423,40 @@ class CommandRelayManager:
         On timeout, compiles and returns the exact 6-stage lifecycle table and identifies first_missing_stage.
         """
         terminal_statuses = ("succeeded", "failed", "executed", "needs_tap", "not_installed")
-        start_time = time.time()
-        poll_interval = 0.12  # 120ms polling interval
+        cached_term = self._command_terminal_cache.pop(cmd_id, None)
+        if cached_term and cached_term.get("status") in terminal_statuses:
+            return cached_term
 
-        while (time.time() - start_time) < timeout:
-            cmd = db.get_device_command(user_id, cmd_id)
-            if cmd:
-                st = cmd.get("status")
-                if st in terminal_statuses:
+        start_time = time.time()
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        self._command_events[cmd_id] = (loop, ev)
+        try:
+            while True:
+                cached_term = self._command_terminal_cache.pop(cmd_id, None)
+                if cached_term and cached_term.get("status") in terminal_statuses:
+                    return cached_term
+
+                cmd = db.get_device_command(user_id, cmd_id) if getattr(db, "is_sqlite", False) else await asyncio.to_thread(db.get_device_command, user_id, cmd_id)
+                if cmd and cmd.get("status") in terminal_statuses:
                     return cmd
-            await asyncio.sleep(poll_interval)
+
+                remaining = timeout - (time.time() - start_time)
+                if remaining <= 0:
+                    break
+
+                ev.clear()
+                cached_term = self._command_terminal_cache.pop(cmd_id, None)
+                if cached_term and cached_term.get("status") in terminal_statuses:
+                    return cached_term
+
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=min(0.6, remaining))
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            self._command_events.pop(cmd_id, None)
+            self._command_terminal_cache.pop(cmd_id, None)
 
         # Timed out after timeout window: update row in DB to 'timed_out'
         db.update_device_command_status(user_id, cmd_id, status="timed_out")
@@ -648,8 +695,43 @@ class CommandRelayManager:
         payload = norm_cmd.get("payload") or {}
         created_at = float(norm_cmd.get("created_at") or now)
 
+        if not cmd_id or not sender_id or not target_id or not cmd_type:
+            return {
+                "success": False,
+                "error": "INVALID_FORMAT",
+                "message": "Missing required fields: id, sender_device, target_device, type."
+            }
+
+        # Validate against shared schema
+        is_valid, err_msg, _ = validate_command_packet(norm_cmd)
+        if not is_valid:
+            return {
+                "success": False,
+                "error": "INVALID_SCHEMA",
+                "message": err_msg or f"Invalid command packet for '{cmd_type}'"
+            }
+
+        # Pre-fetch user verification, STOP flag, target device, and optional sender device concurrently
+        need_sender_lookup = sender_id not in ("server", "sinbha_server")
+        if getattr(db, "is_sqlite", False):
+            is_verified = db.is_user_verified(user_id)
+            is_stopped = db.get_emergency_stopped(user_id)
+            target_dev = db.get_device_by_id(user_id, target_id)
+            sender_dev = db.get_device_by_id(user_id, sender_id) if need_sender_lookup else {"id": 0, "name": "SINBHA Server", "status": "trusted"}
+        else:
+            coros = [
+                asyncio.to_thread(db.is_user_verified, user_id),
+                asyncio.to_thread(db.get_emergency_stopped, user_id),
+                asyncio.to_thread(db.get_device_by_id, user_id, target_id),
+            ]
+            if need_sender_lookup:
+                coros.append(asyncio.to_thread(db.get_device_by_id, user_id, sender_id))
+            res_tuple = await asyncio.gather(*coros)
+            is_verified, is_stopped, target_dev = res_tuple[0], res_tuple[1], res_tuple[2]
+            sender_dev = res_tuple[3] if need_sender_lookup else {"id": 0, "name": "SINBHA Server", "status": "trusted"}
+
         # Step 17 Requirement 2 & Step 1C Item 7: Unverified accounts rejection explanation & audit log
-        if not db.is_user_verified(user_id):
+        if not is_verified:
             db.log_audit(
                 user_id,
                 "DEVICE_COMMAND_RELAY",
@@ -669,24 +751,8 @@ class CommandRelayManager:
                 "unverified": True
             }
 
-        if not cmd_id or not sender_id or not target_id or not cmd_type:
-            return {
-                "success": False,
-                "error": "INVALID_FORMAT",
-                "message": "Missing required fields: id, sender_device, target_device, type."
-            }
-
-        # Validate against shared schema
-        is_valid, err_msg, _ = validate_command_packet(norm_cmd)
-        if not is_valid:
-            return {
-                "success": False,
-                "error": "INVALID_SCHEMA",
-                "message": err_msg or f"Invalid command packet for '{cmd_type}'"
-            }
-
         # 1. Global STOP check (Rule 6)
-        if db.get_emergency_stopped(user_id):
+        if is_stopped:
             db.log_audit(
                 user_id,
                 "DEVICE_COMMAND_RELAY",
@@ -766,10 +832,6 @@ class CommandRelayManager:
             }
 
         # 5. Sender verification (Rule 2 & 9)
-        if sender_id in ("server", "sinbha_server"):
-            sender_dev = {"id": 0, "name": "SINBHA Server", "status": "trusted"}
-        else:
-            sender_dev = db.get_device_by_id(user_id, sender_id)
         if not sender_dev or sender_dev.get("status") != "trusted":
             db.log_audit(
                 user_id,
@@ -789,7 +851,6 @@ class CommandRelayManager:
             }
 
         # 6. Target device & Cross-user verification (Rule 9)
-        target_dev = db.get_device_by_id(user_id, target_id)
         if not target_dev:
             # Cross-user isolation: target not found for this user
             db.log_audit(
@@ -967,28 +1028,52 @@ class CommandRelayManager:
         # Step C2.10: If relayed via WebSocket, mark 'ws_sent' so that if the WS drops the frame,
         # the client's poll loop can still recover and drain it without double-fetching.
         cmd_status = "ws_sent" if relayed else "queued"
-        db.create_device_command(
-            user_id=user_id,
-            cmd_id=cmd_id,
-            sender_device=sender_id,
-            target_device=target_id,
-            cmd_type=cmd_type,
-            payload=payload,
-            expiry_seconds=int(cmd_expiry),
-            status=cmd_status,
-        )
-
-        db.log_audit(
-            user_id,
-            "DEVICE_COMMAND_RELAY",
-            json.dumps({
-                "command_id": cmd_id,
-                "type": cmd_type,
-                "sender_device": sender_id,
-                "target_device": target_id,
-                "result": "relayed" if relayed else "queued_db"
-            })
-        )
+        if getattr(db, "is_sqlite", False):
+            db.create_device_command(
+                user_id=user_id,
+                cmd_id=cmd_id,
+                sender_device=sender_id,
+                target_device=target_id,
+                cmd_type=cmd_type,
+                payload=payload,
+                expiry_seconds=int(cmd_expiry),
+                status=cmd_status,
+            )
+            db.log_audit(
+                user_id,
+                "DEVICE_COMMAND_RELAY",
+                json.dumps({
+                    "command_id": cmd_id,
+                    "type": cmd_type,
+                    "sender_device": sender_id,
+                    "target_device": target_id,
+                    "result": "relayed" if relayed else "queued_db"
+                })
+            )
+        else:
+            await asyncio.to_thread(
+                db.create_device_command,
+                user_id=user_id,
+                cmd_id=cmd_id,
+                sender_device=sender_id,
+                target_device=target_id,
+                cmd_type=cmd_type,
+                payload=payload,
+                expiry_seconds=int(cmd_expiry),
+                status=cmd_status,
+            )
+            asyncio.create_task(asyncio.to_thread(
+                db.log_audit,
+                user_id,
+                "DEVICE_COMMAND_RELAY",
+                json.dumps({
+                    "command_id": cmd_id,
+                    "type": cmd_type,
+                    "sender_device": sender_id,
+                    "target_device": target_id,
+                    "result": "relayed" if relayed else "queued_db"
+                })
+            ))
 
         return {
             "success": True,
