@@ -164,7 +164,23 @@ class SinbhaApiClient(private val context: Context) {
     }
 
     suspend fun sendChat(message: String, tzOffsetMins: Int, tzName: String): JSONObject? = withContext(Dispatchers.IO) {
-        val token = prefs.sessionToken?.takeIf { it.isNotBlank() } ?: prefs.commandToken
+        var token = prefs.sessionToken?.takeIf {
+            it.isNotBlank() && !it.startsWith("snb_cmd_") && !it.startsWith("snb_dev_")
+        }
+        if (token.isNullOrBlank()) {
+            try {
+                val rawCookie = android.webkit.CookieManager.getInstance().getCookie(prefs.backendUrl)
+                if (!rawCookie.isNullOrBlank()) {
+                    for (part in rawCookie.split(";")) {
+                        val trimmed = part.trim()
+                        if (trimmed.startsWith("sinbha_session=")) {
+                            token = trimmed.substringAfter("sinbha_session=").trim()
+                            break
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
         if (token.isNullOrBlank()) {
             return@withContext JSONObject().apply { put("auth_required", true) }
         }
@@ -185,13 +201,13 @@ class SinbhaApiClient(private val context: Context) {
             val body = JSONObject().apply {
                 put("message", message)
                 put("tz_offset_minutes", tzOffsetMins)
-                put("tz_name", tzName)
+                put("timezone", tzName)
             }.toString()
 
             OutputStreamWriter(conn.outputStream).use { it.write(body) }
 
             val code = conn.responseCode
-            if (code == 401) {
+            if (code == 401 || code == 403) {
                 conn.disconnect()
                 return@withContext JSONObject().apply { put("auth_required", true) }
             }

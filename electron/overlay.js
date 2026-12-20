@@ -35,6 +35,14 @@ document.addEventListener("DOMContentLoaded", () => {
   let isMouseOverInteractive = false;
   let isFlyingReverse = false;
 
+  // Alarm audio state (declared early to avoid TDZ before initial idle setup)
+  let audioContext = null;
+  let alarmInterval = null;
+  let speechLoopTimeout = null;
+  let alarmCurrentGain = 0.15;
+  let isAlarmAudioPlaying = false;
+  let customAudioEl = null;
+
   // Dragging state
   let isDraggingBird = false;
   let hasDraggedBird = false;
@@ -173,12 +181,6 @@ document.addEventListener("DOMContentLoaded", () => {
   // Loops audio chime with rising volume, TextToSpeech voice,
   // custom song audio, and graceful fallbacks until dismissed.
   // ========================================================
-  let audioContext = null;
-  let alarmInterval = null;
-  let speechLoopTimeout = null;
-  let alarmCurrentGain = 0.15;
-  let isAlarmAudioPlaying = false;
-  let customAudioEl = null;
 
   function stopAlarmAudioAndSpeech() {
     isAlarmAudioPlaying = false;

@@ -163,9 +163,10 @@ class SinbhaPlugin : Plugin() {
             prefs.quietHoursEnd = qObj.optString("end", "08:00")
         }
 
-        // Start persistent companion service
+        // Start persistent companion service and top-right perched bird overlay
         try {
             SinbhaCompanionService.start(context)
+            OverlayBirdService.startIdle(context)
         } catch (e: Exception) {}
 
         // Trigger immediate alarm sync with new session token

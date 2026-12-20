@@ -19,6 +19,10 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.36': [
+      '🦜 Fixed Windows top-right Quetzal Quick-Text click handler so tapping the perched bird opens inline chat reliably',
+      '📱 Fixed Android Quick-Chat timezone & cookie fallback so reminder times & chat replies work cleanly from the top-right bird'
+    ],
     '1.4.35': [
       '🦜 Perched Quetzal Quick-Text on Windows & Phone top-right corner — tap the bird anytime to text SINBHA without opening the full app',
       '🕊️ Smooth curved reminder flight & return: reminders fly from the top-right perch and glide cleanly back when Done or Snoozed',
