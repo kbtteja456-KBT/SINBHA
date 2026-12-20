@@ -951,6 +951,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             "status": d.get("status"),
             "is_online": is_onl,
             "battery": tel.get("battery") if tel else None,
+            "supported_tools": d.get("supported_tools"),
         })
 
     # Run user-message DB insert alongside the AI agent loop on pooled DBs (sequential on SQLite)
@@ -968,6 +969,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             db_module=db,
             relay_manager=relay_manager,
             active_provider=active_prov,
+            all_settings=all_settings,
         )
         if getattr(db, "is_sqlite", False):
             db.save_message(user_id, "user", user_msg)

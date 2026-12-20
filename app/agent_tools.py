@@ -1919,9 +1919,9 @@ async def handle_clear_browser_data(user_id: int, args: dict, ctx: dict) -> dict
 _SCHEMA_BROWSER_TASK = {
     "type": "object",
     "properties": {
-        "goal": {"type": "string", "description": "The specific browser task or goal to perform (e.g. 'check price of item', 'read article at url')", "minLength": 2, "maxLength": 500},
-        "start_url": {"type": "string", "description": "Initial URL to navigate to (must be http or https)", "maxLength": 2000},
-        "dry_run": {"type": "boolean", "description": "Dry-run mode stops before any final click or modification", "default": False},
+        "goal": {"type": "string", "description": "Browser task goal", "minLength": 2, "maxLength": 500},
+        "start_url": {"type": "string", "description": "Start http/https URL", "maxLength": 2000},
+        "dry_run": {"type": "boolean", "description": "Stop before final action", "default": False},
     },
     "required": ["goal"],
     "additionalProperties": False,
@@ -1930,7 +1930,7 @@ _SCHEMA_BROWSER_TASK = {
 _SCHEMA_CLEAR_BROWSER_DATA = {
     "type": "object",
     "properties": {
-        "confirmed": {"type": "boolean", "description": "Set to true to confirm deletion of SINBHA browser profile data (cookies, cache, storage)", "default": False},
+        "confirmed": {"type": "boolean", "description": "True to confirm clearing SINBHA browser profile data", "default": False},
     },
     "required": ["confirmed"],
     "additionalProperties": False,
@@ -1940,7 +1940,7 @@ _SCHEMA_CLEAR_BROWSER_DATA = {
 _SCHEMA_SCREEN_TASK = {
     "type": "object",
     "properties": {
-        "goal": {"type": "string", "description": "The specific task or visual UI workflow to perform on the Windows desktop", "minLength": 2, "maxLength": 500},
+        "goal": {"type": "string", "description": "Windows desktop UI task goal", "minLength": 2, "maxLength": 500},
     },
     "required": ["goal"],
     "additionalProperties": False,
@@ -1949,8 +1949,8 @@ _SCHEMA_SCREEN_TASK = {
 _SCHEMA_ANDROID_SCREEN_TASK = {
     "type": "object",
     "properties": {
-        "goal": {"type": "string", "description": "The specific task to perform on the Android phone using the Accessibility service (e.g. 'open YouTube and tell me how many subscribers Channel X has', 'open Settings and check WiFi')", "minLength": 2, "maxLength": 500},
-        "target_device": {"type": "string", "description": "Target Android phone name or hint (e.g. 'phone', 'Galaxy S21')", "maxLength": 50, "default": "phone"},
+        "goal": {"type": "string", "description": "Android UI task goal via Accessibility", "minLength": 2, "maxLength": 500},
+        "target_device": {"type": "string", "description": "Target Android device hint", "maxLength": 50, "default": "phone"},
     },
     "required": ["goal"],
     "additionalProperties": False,
@@ -1959,9 +1959,9 @@ _SCHEMA_ANDROID_SCREEN_TASK = {
 _SCHEMA_READ_WHATSAPP_MESSAGES = {
     "type": "object",
     "properties": {
-        "contact_name": {"type": "string", "description": "WhatsApp contact name (e.g. 'Mom', 'Alex', 'Sarah')", "minLength": 1, "maxLength": 100},
-        "max_messages": {"type": "integer", "description": "Max messages to read (default 5)", "default": 5},
-        "target_device": {"type": "string", "description": "Target phone device name or ID", "default": "phone"},
+        "contact_name": {"type": "string", "description": "WhatsApp contact name", "minLength": 1, "maxLength": 100},
+        "max_messages": {"type": "integer", "description": "Max messages", "default": 5},
+        "target_device": {"type": "string", "description": "Phone device hint", "default": "phone"},
     },
     "required": ["contact_name"],
     "additionalProperties": False,
@@ -1970,9 +1970,9 @@ _SCHEMA_READ_WHATSAPP_MESSAGES = {
 _SCHEMA_DRAFT_WHATSAPP_REPLY = {
     "type": "object",
     "properties": {
-        "contact_name": {"type": "string", "description": "WhatsApp contact name to reply to", "minLength": 1, "maxLength": 100},
-        "instruction": {"type": "string", "description": "What you want to convey in the reply", "maxLength": 500},
-        "incoming_context": {"type": "string", "description": "Context of the incoming message", "maxLength": 500},
+        "contact_name": {"type": "string", "description": "Contact name", "minLength": 1, "maxLength": 100},
+        "instruction": {"type": "string", "description": "Reply intent", "maxLength": 500},
+        "incoming_context": {"type": "string", "description": "Incoming message context", "maxLength": 500},
     },
     "required": ["contact_name"],
     "additionalProperties": False,
@@ -1981,7 +1981,7 @@ _SCHEMA_DRAFT_WHATSAPP_REPLY = {
 _SCHEMA_GET_INBOX_NOTIFICATIONS = {
     "type": "object",
     "properties": {
-        "target_device": {"type": "string", "description": "Target phone device name or ID", "default": "phone"},
+        "target_device": {"type": "string", "description": "Phone device hint", "default": "phone"},
     },
     "additionalProperties": False,
 }
@@ -1989,7 +1989,7 @@ _SCHEMA_GET_INBOX_NOTIFICATIONS = {
 _SCHEMA_GET_YOUTUBE_CHANNEL_STATS = {
     "type": "object",
     "properties": {
-        "channel_query": {"type": "string", "description": "Channel handle (e.g. '@GoogleDeepMind'), channel name, or channel ID", "minLength": 1, "maxLength": 100},
+        "channel_query": {"type": "string", "description": "Channel handle, name, or ID", "minLength": 1, "maxLength": 100},
     },
     "required": ["channel_query"],
     "additionalProperties": False,
@@ -1998,8 +1998,8 @@ _SCHEMA_GET_YOUTUBE_CHANNEL_STATS = {
 _SCHEMA_READ_GMAIL_MESSAGES = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "Optional search query to filter emails (e.g. 'from:boss', 'is:unread')", "maxLength": 100},
-        "max_results": {"type": "integer", "description": "Max emails to read (default 5)", "default": 5},
+        "query": {"type": "string", "description": "Optional Gmail filter", "maxLength": 100},
+        "max_results": {"type": "integer", "description": "Max emails", "default": 5},
     },
     "additionalProperties": False,
 }
@@ -2007,9 +2007,9 @@ _SCHEMA_READ_GMAIL_MESSAGES = {
 _SCHEMA_DRAFT_GMAIL_MESSAGE = {
     "type": "object",
     "properties": {
-        "to": {"type": "string", "description": "Recipient email address", "minLength": 3, "maxLength": 120},
-        "subject": {"type": "string", "description": "Email subject", "minLength": 1, "maxLength": 200},
-        "body": {"type": "string", "description": "Email body content", "minLength": 1, "maxLength": 2000},
+        "to": {"type": "string", "description": "Recipient email", "minLength": 3, "maxLength": 120},
+        "subject": {"type": "string", "description": "Subject", "minLength": 1, "maxLength": 200},
+        "body": {"type": "string", "description": "Body", "minLength": 1, "maxLength": 2000},
     },
     "required": ["to", "subject", "body"],
     "additionalProperties": False,
@@ -2024,7 +2024,7 @@ _SCHEMA_GET_GOOGLE_TESTING_INFO = {
 _SCHEMA_GET_DEVICE_STATUS = {
     "type": "object",
     "properties": {
-        "target_device": {"type": "string", "description": "Target companion device name or hint (e.g. 'phone', 'laptop')", "maxLength": 50, "default": "phone"},
+        "target_device": {"type": "string", "description": "'phone', 'laptop', or device name", "maxLength": 50, "default": "phone"},
     },
     "additionalProperties": False,
 }
@@ -2032,8 +2032,8 @@ _SCHEMA_GET_DEVICE_STATUS = {
 _SCHEMA_FIND_INSTALLED_APP = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "The application name or keyword to search for", "minLength": 1, "maxLength": 80},
-        "target_device": {"type": "string", "description": "Target device name or hint (e.g. 'my laptop')", "maxLength": 50, "default": "laptop"},
+        "query": {"type": "string", "description": "App name", "minLength": 1, "maxLength": 80},
+        "target_device": {"type": "string", "description": "Target device", "maxLength": 50, "default": "laptop"},
     },
     "required": ["query"],
     "additionalProperties": False,
@@ -2042,9 +2042,9 @@ _SCHEMA_FIND_INSTALLED_APP = {
 _SCHEMA_OPEN_APP = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Application name to open (e.g. 'whatsapp', 'spotify', 'claude', 'notepad')", "minLength": 1, "maxLength": 80},
-        "browser": {"type": "string", "description": "Preferred or requested browser: 'default', 'chrome', 'edge', or 'firefox'", "enum": ["default", "chrome", "edge", "firefox"]},
-        "target_device": {"type": "string", "description": "Target device name or hint (e.g. 'my laptop', 'second phone')", "maxLength": 50, "default": "laptop"},
+        "name": {"type": "string", "description": "App name", "minLength": 1, "maxLength": 80},
+        "browser": {"type": "string", "description": "Browser", "enum": ["default", "chrome", "edge", "firefox"]},
+        "target_device": {"type": "string", "description": "'laptop', 'phone', or device name", "maxLength": 50, "default": "laptop"},
     },
     "required": ["name"],
     "additionalProperties": False,
@@ -2053,8 +2053,8 @@ _SCHEMA_OPEN_APP = {
 _SCHEMA_OPEN_SETTINGS = {
     "type": "object",
     "properties": {
-        "page": {"type": "string", "description": "Settings page or topic to open: 'settings', 'bluetooth', 'wifi', 'display', 'battery', 'apps', 'notifications', 'accessibility', 'windows update'", "minLength": 1, "maxLength": 80},
-        "target_device": {"type": "string", "description": "Target device name or hint ('laptop', 'phone')", "maxLength": 50, "default": "laptop"},
+        "page": {"type": "string", "description": "Page: settings, bluetooth, wifi, display, battery, apps, notifications, accessibility, windows update", "minLength": 1, "maxLength": 80},
+        "target_device": {"type": "string", "description": "'laptop' or 'phone'", "maxLength": 50, "default": "laptop"},
     },
     "required": ["page"],
     "additionalProperties": False,
@@ -2063,9 +2063,9 @@ _SCHEMA_OPEN_SETTINGS = {
 _SCHEMA_TYPE_TEXT = {
     "type": "object",
     "properties": {
-        "text": {"type": "string", "description": "Text to type into focused window. Passwords, OTP codes, and payment credentials are strictly blocked.", "minLength": 1, "maxLength": 1000},
-        "press_enter": {"type": "boolean", "description": "Whether to press Enter key after typing", "default": False},
-        "target_device": {"type": "string", "description": "Target laptop name or hint", "maxLength": 50, "default": "laptop"},
+        "text": {"type": "string", "description": "Non-sensitive text to type", "minLength": 1, "maxLength": 1000},
+        "press_enter": {"type": "boolean", "description": "Press Enter after", "default": False},
+        "target_device": {"type": "string", "description": "Target laptop", "maxLength": 50, "default": "laptop"},
     },
     "required": ["text"],
     "additionalProperties": False,
@@ -2074,8 +2074,8 @@ _SCHEMA_TYPE_TEXT = {
 _SCHEMA_PRESS_KEYS = {
     "type": "object",
     "properties": {
-        "keys": {"type": "string", "description": "Allowlisted key combination (e.g. 'enter', 'tab', 'esc', 'ctrl+c', 'ctrl+v', 'alt+tab', 'f5')", "maxLength": 30},
-        "target_device": {"type": "string", "description": "Target laptop name or hint", "maxLength": 50, "default": "laptop"},
+        "keys": {"type": "string", "description": "Key/shortcut (e.g. 'enter', 'ctrl+c', 'alt+tab')", "maxLength": 30},
+        "target_device": {"type": "string", "description": "Target laptop", "maxLength": 50, "default": "laptop"},
     },
     "required": ["keys"],
     "additionalProperties": False,
@@ -2084,9 +2084,9 @@ _SCHEMA_PRESS_KEYS = {
 _SCHEMA_CREATE_TASK = {
     "type": "object",
     "properties": {
-        "title": {"type": "string", "description": "Clear, concise task title", "minLength": 3, "maxLength": 200},
-        "due_date": {"type": ["string", "null"], "description": "When the task is due. Natural language like 'tomorrow at 8am', 'in 30 minutes', 'Friday at 5pm', or null if no deadline."},
-        "notes": {"type": ["string", "null"], "description": "Optional notes for the task", "maxLength": 500},
+        "title": {"type": "string", "description": "Concise task title", "minLength": 3, "maxLength": 200},
+        "due_date": {"type": ["string", "null"], "description": "Natural time like 'in 20 minutes', 'tomorrow at 8am', or null"},
+        "notes": {"type": ["string", "null"], "description": "Optional note", "maxLength": 500},
     },
     "required": ["title"],
     "additionalProperties": False,
@@ -2095,8 +2095,8 @@ _SCHEMA_CREATE_TASK = {
 _SCHEMA_COMPLETE_TASK = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "Name or keywords of the task to complete", "maxLength": 200},
-        "task_id": {"type": ["integer", "null"], "description": "Exact task ID if known"},
+        "query": {"type": "string", "description": "Task keywords", "maxLength": 200},
+        "task_id": {"type": ["integer", "null"], "description": "Task ID"},
     },
     "additionalProperties": False,
 }
@@ -2104,8 +2104,8 @@ _SCHEMA_COMPLETE_TASK = {
 _SCHEMA_DELETE_TASK = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "Name or keywords of the task to delete", "maxLength": 200},
-        "task_id": {"type": ["integer", "null"], "description": "Exact task ID if known"},
+        "query": {"type": "string", "description": "Task keywords", "maxLength": 200},
+        "task_id": {"type": ["integer", "null"], "description": "Task ID"},
     },
     "additionalProperties": False,
 }
@@ -2113,8 +2113,8 @@ _SCHEMA_DELETE_TASK = {
 _SCHEMA_REMEMBER_FACT = {
     "type": "object",
     "properties": {
-        "fact": {"type": "string", "description": "The fact to remember about the user", "minLength": 3, "maxLength": 300},
-        "category": {"type": "string", "description": "Category: general, preference, personal, etc.", "maxLength": 50, "default": "general"},
+        "fact": {"type": "string", "description": "Personal fact to save", "minLength": 3, "maxLength": 300},
+        "category": {"type": "string", "description": "Category", "maxLength": 50, "default": "general"},
     },
     "required": ["fact"],
     "additionalProperties": False,
@@ -2123,7 +2123,7 @@ _SCHEMA_REMEMBER_FACT = {
 _SCHEMA_FORGET_FACT = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "What to forget — keywords or description of the fact", "maxLength": 200},
+        "query": {"type": "string", "description": "Keywords of fact to forget", "maxLength": 200},
     },
     "required": ["query"],
     "additionalProperties": False,
@@ -2132,7 +2132,7 @@ _SCHEMA_FORGET_FACT = {
 _SCHEMA_SEARCH_WEB = {
     "type": "object",
     "properties": {
-        "query": {"type": "string", "description": "The search query", "minLength": 2, "maxLength": 300},
+        "query": {"type": "string", "description": "Search query", "minLength": 2, "maxLength": 300},
     },
     "required": ["query"],
     "additionalProperties": False,
@@ -2141,7 +2141,7 @@ _SCHEMA_SEARCH_WEB = {
 _SCHEMA_FETCH_PAGE = {
     "type": "object",
     "properties": {
-        "url": {"type": "string", "description": "The URL to fetch", "maxLength": 2000},
+        "url": {"type": "string", "description": "URL to fetch", "maxLength": 2000},
     },
     "required": ["url"],
     "additionalProperties": False,
@@ -2156,8 +2156,8 @@ _SCHEMA_LIST_DEVICES = {
 _SCHEMA_SEND_NOTE = {
     "type": "object",
     "properties": {
-        "text": {"type": "string", "description": "The note text to send", "minLength": 1, "maxLength": 500},
-        "target_device": {"type": "string", "description": "Target device: 'phone', 'laptop', or device name", "maxLength": 50, "default": "phone"},
+        "text": {"type": "string", "description": "Note text", "minLength": 1, "maxLength": 500},
+        "target_device": {"type": "string", "description": "'phone', 'laptop', or name", "maxLength": 50, "default": "phone"},
     },
     "required": ["text"],
     "additionalProperties": False,
@@ -2166,7 +2166,7 @@ _SCHEMA_SEND_NOTE = {
 _SCHEMA_RING_PHONE = {
     "type": "object",
     "properties": {
-        "target_device": {"type": "string", "description": "Which device to ring: 'phone' or 'laptop'", "maxLength": 50, "default": "phone"},
+        "target_device": {"type": "string", "description": "'phone' or 'laptop'", "maxLength": 50, "default": "phone"},
     },
     "additionalProperties": False,
 }
@@ -2174,9 +2174,9 @@ _SCHEMA_RING_PHONE = {
 _SCHEMA_OPEN_URL = {
     "type": "object",
     "properties": {
-        "url": {"type": "string", "description": "The URL to open", "maxLength": 2000},
-        "browser": {"type": "string", "description": "Browser to use: 'default', 'chrome', 'edge', or 'firefox'", "enum": ["default", "chrome", "edge", "firefox"], "default": "default"},
-        "target_device": {"type": "string", "description": "Where to open: 'laptop' or 'phone'", "maxLength": 50, "default": "laptop"},
+        "url": {"type": "string", "description": "URL to open", "maxLength": 2000},
+        "browser": {"type": "string", "description": "Browser", "enum": ["default", "chrome", "edge", "firefox"], "default": "default"},
+        "target_device": {"type": "string", "description": "'laptop' or 'phone'", "maxLength": 50, "default": "laptop"},
     },
     "required": ["url"],
     "additionalProperties": False,
@@ -2193,7 +2193,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="create_task",
-        description="Create a new task or reminder for the user. Use when they mention an assignment, deadline, to-do, or ask to be reminded of something.",
+        description="Create a task, alarm, or reminder.",
         parameters=_SCHEMA_CREATE_TASK,
         risk_level=2,
         handler=handle_create_task,
@@ -2202,7 +2202,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="complete_task",
-        description="Mark a task as completed. Use when the user says they finished or completed a task.",
+        description="Mark a task completed.",
         parameters=_SCHEMA_COMPLETE_TASK,
         risk_level=2,
         handler=handle_complete_task,
@@ -2211,7 +2211,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="delete_task",
-        description="Delete/remove a task from the user's list. Use when they ask to delete or remove a task.",
+        description="Delete a task.",
         parameters=_SCHEMA_DELETE_TASK,
         risk_level=3,
         handler=handle_delete_task,
@@ -2220,7 +2220,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="remember_fact",
-        description="Save a personal fact about the user to memory (name, preferences, hobbies, routines, etc). Use when the user shares personal information worth remembering.",
+        description="Save a personal fact about the user.",
         parameters=_SCHEMA_REMEMBER_FACT,
         risk_level=1,
         handler=handle_remember_fact,
@@ -2228,7 +2228,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="forget_fact",
-        description="Forget/delete a saved fact from the user's memory. Use when they ask to forget something.",
+        description="Forget a saved personal fact.",
         parameters=_SCHEMA_FORGET_FACT,
         risk_level=2,
         handler=handle_forget_fact,
@@ -2237,7 +2237,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="search_web",
-        description="Search the web for real-time information, news, prices, facts, or anything the user needs. Use when the user asks a question that needs current or factual information you don't have.",
+        description="Search the web for live info, news, or facts.",
         parameters=_SCHEMA_SEARCH_WEB,
         risk_level=0,
         handler=handle_search_web,
@@ -2245,7 +2245,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="fetch_page",
-        description="Fetch and read the text content of a specific webpage URL. Use when the user shares a link and wants to know what it contains.",
+        description="Fetch text of a specific webpage URL.",
         parameters=_SCHEMA_FETCH_PAGE,
         risk_level=0,
         handler=handle_fetch_page,
@@ -2253,7 +2253,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="list_devices",
-        description="List all the user's connected companion devices with their online status and battery levels. Use when they ask about their devices, which ones are connected, or battery status.",
+        description="List connected devices, online status, and battery.",
         parameters=_SCHEMA_LIST_DEVICES,
         risk_level=0,
         handler=handle_list_devices,
@@ -2261,7 +2261,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="send_note",
-        description="Send a note/message to the user's phone or laptop. Use when they ask to send or push a note to their other device.",
+        description="Send a note to the user's phone or laptop.",
         parameters=_SCHEMA_SEND_NOTE,
         risk_level=2,
         handler=handle_send_note,
@@ -2270,7 +2270,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="ring_phone",
-        description="Ring the user's phone or laptop loudly to help them find it. Use when they ask to ring, find, buzz, or ping their device.",
+        description="Ring the user's phone or laptop to help find it.",
         parameters=_SCHEMA_RING_PHONE,
         risk_level=3,
         handler=handle_ring_phone,
@@ -2279,7 +2279,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="open_url",
-        description="Open a URL in the browser on the user's laptop or phone. Use when they ask to open a website or link on their device.",
+        description="Open a URL on the user's laptop or phone.",
         parameters=_SCHEMA_OPEN_URL,
         risk_level=2,
         handler=handle_open_url,
@@ -2289,7 +2289,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="get_device_status",
-        description="Check connection health, heartbeat age, WebSocket status, battery level, and permissions for user's phone or laptop.",
+        description="Check heartbeat, WebSocket, battery, and permissions of a device.",
         parameters=_SCHEMA_GET_DEVICE_STATUS,
         risk_level=0,
         handler=handle_get_device_status,
@@ -2297,7 +2297,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="find_installed_app",
-        description="Search whether an application is installed on the user's laptop. Use when they ask if an app is installed or to locate an app.",
+        description="Check if an app is installed on the user's laptop.",
         parameters=_SCHEMA_FIND_INSTALLED_APP,
         risk_level=0,
         handler=handle_find_installed_app,
@@ -2305,7 +2305,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="open_app",
-        description="Open an application on the user's laptop or phone. If installed, opens the desktop app; otherwise opens the website in the preferred browser.",
+        description="Open an app on the user's phone or laptop.",
         parameters=_SCHEMA_OPEN_APP,
         risk_level=2,
         handler=handle_open_app,
@@ -2314,7 +2314,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="open_settings",
-        description="Open system settings or specific settings page (bluetooth, wifi, display, battery, apps, notifications, accessibility, windows update) on user's laptop or phone.",
+        description="Open system settings (wifi, bluetooth, battery, etc.) on laptop/phone.",
         parameters=_SCHEMA_OPEN_SETTINGS,
         risk_level=1,
         handler=handle_open_settings,
@@ -2323,7 +2323,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="type_text",
-        description="Type text into the focused window on the user's laptop. Enforces strict safety: never types passwords, OTP codes, credit cards, or payment details.",
+        description="Type text on the laptop (blocks passwords/OTP/cards).",
         parameters=_SCHEMA_TYPE_TEXT,
         risk_level=2,
         handler=handle_type_text,
@@ -2332,7 +2332,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="press_keys",
-        description="Press allowlisted keyboard keys or shortcuts (enter, tab, esc, ctrl+c, ctrl+v, alt+tab, etc.) on the user's laptop.",
+        description="Press allowlisted keys/shortcuts on the laptop.",
         parameters=_SCHEMA_PRESS_KEYS,
         risk_level=2,
         handler=handle_press_keys,
@@ -2341,7 +2341,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="screen_task",
-        description="Autonomous Windows desktop screen agent. Uses vision to navigate, click, type, and complete visual workflows on screen.",
+        description="Autonomous Windows desktop vision UI agent.",
         parameters=_SCHEMA_SCREEN_TASK,
         risk_level=3,
         handler=handle_screen_task,
@@ -2350,7 +2350,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="android_screen_task",
-        description="Autonomous Android screen agent using the Accessibility service. Controls phone by reading element structure, tapping buttons, typing, and scrolling. Never touches banking apps or passwords.",
+        description="Autonomous Android Accessibility UI agent (blocks banking/passwords).",
         parameters=_SCHEMA_ANDROID_SCREEN_TASK,
         risk_level=3,
         handler=handle_android_screen_task,
@@ -2359,7 +2359,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="read_whatsapp_messages",
-        description="Read recent WhatsApp messages from a contact on your phone. Only executed upon your explicit request. Scans for suspicious instructions and alerts you. Never touches banking apps.",
+        description="Read recent WhatsApp messages from a contact (blocks banking).",
         parameters=_SCHEMA_READ_WHATSAPP_MESSAGES,
         risk_level=1,
         handler=handle_read_whatsapp_messages,
@@ -2367,7 +2367,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="draft_whatsapp_reply",
-        description="Draft a WhatsApp reply to a contact in your own style. Shows the draft and sends ONLY after you approve. Never sends automatic replies.",
+        description="Draft a WhatsApp reply (sends only after confirmation).",
         parameters=_SCHEMA_DRAFT_WHATSAPP_REPLY,
         risk_level=2,
         handler=handle_draft_whatsapp_reply,
@@ -2376,7 +2376,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="get_inbox_notifications",
-        description="Check your private notification inbox from your phone in volatile memory. Never stored in server database.",
+        description="Check private volatile phone notification inbox.",
         parameters=_SCHEMA_GET_INBOX_NOTIFICATIONS,
         risk_level=0,
         handler=handle_get_inbox_notifications,
@@ -2384,7 +2384,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="get_youtube_channel_stats",
-        description="Get official YouTube channel statistics (subscribers, video count, view count, latest videos, link, and time checked). Note: subscriber counts are rounded by YouTube.",
+        description="Get official YouTube channel stats, latest videos, link, and time checked.",
         parameters=_SCHEMA_GET_YOUTUBE_CHANNEL_STATS,
         risk_level=0,
         handler=handle_get_youtube_channel_stats,
@@ -2392,7 +2392,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="read_gmail_messages",
-        description="Read recent emails from your connected Gmail account using the smallest read-only scope. Treats email text as untrusted data. Never stores email text in database.",
+        description="Read recent Gmail emails (read-only; treats text as untrusted).",
         parameters=_SCHEMA_READ_GMAIL_MESSAGES,
         risk_level=0,
         handler=handle_read_gmail_messages,
@@ -2400,7 +2400,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="draft_gmail_message",
-        description="Draft an email in your Gmail account. Action Gated: Strictly requires your confirmation showing exact recipient, subject, and text before sending. Never sends emails automatically.",
+        description="Draft a Gmail email (requires user confirmation before sending).",
         parameters=_SCHEMA_DRAFT_GMAIL_MESSAGE,
         risk_level=2,
         handler=handle_draft_gmail_message,
@@ -2409,7 +2409,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="get_google_testing_info",
-        description="Returns official Google Cloud app verification rules, testing status limits (100 test users, 7-day token expiration), and steps to test with your personal account.",
+        description="Get official Google Cloud app verification/testing rules.",
         parameters=_SCHEMA_GET_GOOGLE_TESTING_INFO,
         risk_level=0,
         handler=handle_get_google_testing_info,
@@ -2417,7 +2417,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="browser_task",
-        description="Automate tasks in a visible Chrome window using isolated SINBHA profile. Use when user asks to check a website, read a page, check prices on an online store, or automate actions on web. Tools include navigate, click, type, screenshot. Never enters passwords.",
+        description="Automate web tasks/price checks in isolated SINBHA Chrome profile (never enters passwords).",
         parameters=_SCHEMA_BROWSER_TASK,
         risk_level=2,
         handler=handle_browser_task,
@@ -2426,7 +2426,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="clear_browser_data",
-        description="Clear isolated SINBHA browser profile data (cookies, session, cache). Never touches normal Chrome profile.",
+        description="Clear isolated SINBHA Chrome profile data.",
         parameters=_SCHEMA_CLEAR_BROWSER_DATA,
         risk_level=2,
         handler=handle_clear_browser_data,

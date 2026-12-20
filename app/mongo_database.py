@@ -1045,11 +1045,12 @@ def update_or_add_fact(user_id: int, fact_text: str, category: str = "general") 
 
 # ----------------- Pending Actions & Proposals -----------------
 
-def set_pending_action(user_id: int, action_type: str, target_id: int = None, target_text: str = "", details: str = ""):
+def set_pending_action(user_id: int, action_type: str, target_id: int = None, target_text: str = "", details: str = "") -> int:
     db = get_db()
+    new_id = _next_id("pending_actions")
     db.pending_actions.delete_many({"user_id": user_id})
     db.pending_actions.insert_one({
-        "id": _next_id("pending_actions"),
+        "id": new_id,
         "user_id": user_id,
         "action_type": action_type,
         "target_id": target_id,
@@ -1057,6 +1058,7 @@ def set_pending_action(user_id: int, action_type: str, target_id: int = None, ta
         "details": details,
         "created_at": utc_now(),
     })
+    return new_id
 
 
 def get_pending_action(user_id: int) -> Optional[dict]:
@@ -1095,9 +1097,8 @@ def set_pending_proposal(
         "notes": notes,
         "suggested_reminders": suggested_reminders or [],
     }
-    set_pending_action(user_id, "create_task", target_text=title, details=json.dumps(payload))
-    pa = get_pending_proposal(user_id)
-    return pa.get("proposal_id", -1) if pa else -1
+    prop_id = set_pending_action(user_id, "create_task", target_text=title, details=json.dumps(payload))
+    return prop_id if prop_id is not None else -1
 
 
 def get_pending_proposal(user_id: int) -> Optional[dict]:
