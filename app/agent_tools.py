@@ -1264,10 +1264,13 @@ async def handle_open_app(user_id: int, args: dict, ctx: dict) -> dict:
     db = ctx.get("db")
     relay = ctx.get("relay_manager")
 
-    pref_browser = db.get_setting(user_id, "preferred_browser", "chrome") if db else "chrome"
+    if "user_settings" in ctx and isinstance(ctx.get("user_settings"), dict):
+        pref_browser = ctx["user_settings"].get("preferred_browser") or "chrome"
+    else:
+        pref_browser = db.get_setting(user_id, "preferred_browser", "chrome") if db else "chrome"
     browser = explicit_browser or pref_browser
 
-    devs = db.get_user_devices(user_id) if db else []
+    devs = ctx.get("raw_user_devices") if ctx.get("raw_user_devices") is not None else (db.get_user_devices(user_id) if db else [])
     trusted = [d for d in devs if d.get("status") == "trusted"]
     target_res = _resolve_target_device(trusted, target_hint, relay, user_id)
 
@@ -1281,19 +1284,26 @@ async def handle_open_app(user_id: int, args: dict, ctx: dict) -> dict:
     dev_platform = (target_dev.get("platform") or "android").lower()
     is_phone = dev_platform in ("android", "phone", "mobile")
 
-    # Step C2.7 Item 4: Resolve exact app and package if targeting phone
+    # Step C2.7 Item 4: Resolve exact app and package if targeting phone (avoid extra DB trip when preloaded)
     target_package = None
     if is_phone and relay and hasattr(relay, "resolve_installed_apps_candidates"):
-        candidates = relay.resolve_installed_apps_candidates(user_id, target_dev["device_id"], app_name, limit=1)
+        preloaded_apps = target_dev.get("installed_apps")
+        if preloaded_apps is not None and not isinstance(relay, type(None)):
+            try:
+                candidates = relay.resolve_installed_apps_candidates(user_id, target_dev["device_id"], app_name, limit=1, preloaded_apps=preloaded_apps)
+            except TypeError:
+                candidates = relay.resolve_installed_apps_candidates(user_id, target_dev["device_id"], app_name, limit=1)
+        else:
+            candidates = relay.resolve_installed_apps_candidates(user_id, target_dev["device_id"], app_name, limit=1)
         if candidates and isinstance(candidates, list) and len(candidates) > 0 and isinstance(candidates[0], dict):
             score = candidates[0].get("score", 0)
             if isinstance(score, (int, float)) and score >= 0.50:
                 target_package = candidates[0].get("package")
                 app_name = candidates[0].get("name") or app_name
 
-    # Capability Handshake (Item 2)
-    supported = None
-    if relay and hasattr(relay, "get_device_supported_tools"):
+    # Capability Handshake (Item 2): use preloaded supported_tools when present to skip extra DB lookup
+    supported = target_dev.get("supported_tools")
+    if supported is None and relay and hasattr(relay, "get_device_supported_tools"):
         tools_res = relay.get_device_supported_tools(user_id, target_dev["device_id"], target_dev.get("platform"))
         import inspect
         if inspect.iscoroutine(tools_res):

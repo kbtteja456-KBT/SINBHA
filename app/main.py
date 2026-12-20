@@ -938,19 +938,36 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             except Exception:
                 pass
 
-    # Build annotated device list for agent context (strictly active devices only)
+    # Build annotated device list for agent context (strictly active devices only, 0 extra DB calls)
     user_devices_list = [d for d in (all_user_devs or []) if d.get("status") not in ("revoked", "removed")]
     annotated_devs = []
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
     for d in user_devices_list:
-        is_onl = relay_manager.is_device_connected(user_id, d.get("device_id"))
-        tel = relay_manager.get_device_telemetry(user_id, d.get("device_id"))
+        d_id = d.get("device_id")
+        is_onl = (user_id, d_id) in getattr(relay_manager, "active_websockets", {}) or bool(d.get("websocket_connected"))
+        if not is_onl:
+            for ts_col in ("last_ping_at", "last_seen_at"):
+                ts_val = d.get(ts_col)
+                if ts_val:
+                    try:
+                        s = str(ts_val)
+                        if s.endswith("Z"):
+                            s = s[:-1] + "+00:00"
+                        dt = datetime.datetime.fromisoformat(s)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=datetime.timezone.utc)
+                        if (now_utc - dt).total_seconds() < 90.0:
+                            is_onl = True
+                            break
+                    except Exception:
+                        pass
         annotated_devs.append({
-            "device_id": d.get("device_id"),
+            "device_id": d_id,
             "name": d.get("name"),
             "platform": d.get("platform"),
             "status": d.get("status"),
             "is_online": is_onl,
-            "battery": tel.get("battery") if tel else None,
+            "battery": d.get("battery_level"),
             "supported_tools": d.get("supported_tools"),
         })
 
@@ -970,6 +987,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             relay_manager=relay_manager,
             active_provider=active_prov,
             all_settings=all_settings,
+            raw_user_devices=user_devices_list,
         )
         if getattr(db, "is_sqlite", False):
             db.save_message(user_id, "user", user_msg)

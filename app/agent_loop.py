@@ -615,6 +615,7 @@ async def run_agent_loop(
     registry: ToolRegistry = None,
     active_provider: Optional[str] = None,
     all_settings: Optional[dict] = None,
+    raw_user_devices: Optional[list] = None,
 ) -> AgentResult:
     """
     Runs the agent loop:
@@ -677,8 +678,11 @@ async def run_agent_loop(
         "user_email": user_email,
         "user_message": user_message,
         "user_devices": user_devices,
-        "user_settings": all_settings or {},
     }
+    if all_settings is not None:
+        ctx["user_settings"] = all_settings
+    if raw_user_devices is not None:
+        ctx["raw_user_devices"] = raw_user_devices
 
     # Build messages
     active_task_history = get_active_task_memory(user_id)
@@ -1128,6 +1132,52 @@ async def run_agent_loop(
                 "content": json.dumps(result),
             })
             tool_calls_log.append({"tool": tool_name, "args": args, "result": result, "step": step})
+
+            # Fast direct reply for standalone terminal device-launch actions (saves an extra LLM synthesis RTT)
+            if (
+                step == 0
+                and len(tool_calls) == 1
+                and not untrusted_content_read
+                and tool_name in ("open_app", "open_url", "open_settings")
+                and isinstance(result, dict)
+                and result.get("message")
+                and (
+                    result.get("success") is True
+                    or result.get("status") in ("not_installed", "sent_not_verified", "needs_tap", "unsupported_tool", "queued")
+                )
+                and not any(sep in (user_message or "").lower() for sep in (" and ", " then ", " after "))
+            ):
+                status_val = result.get("status") or ("succeeded" if result.get("success") else "failed")
+                dev_val = result.get("target_device") or args.get("target_device") or "device"
+                method_val = result.get("route") or result.get("method") or (result.get("result") or {}).get("method") or (result.get("result") or {}).get("route") or "direct"
+                evidence_val = result.get("evidence") or result.get("error") or result.get("message") or ""
+                action_receipt = {
+                    "status": status_val,
+                    "device": dev_val,
+                    "route": method_val,
+                    "evidence": evidence_val,
+                    "tool": tool_name,
+                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "elapsed_ms": int((time.time() - start_time) * 1000),
+                }
+                trace_data = {
+                    "provider": creds.get("provider"),
+                    "model": creds.get("model"),
+                    "tool_calls": tool_calls_log,
+                    "step_log": step_log,
+                    "elapsed_ms": int((time.time() - start_time) * 1000),
+                }
+                return AgentResult(
+                    reply=result["message"],
+                    tool_calls_log=tool_calls_log,
+                    proposal=proposal,
+                    confirmation_card=confirmation_card,
+                    new_facts=new_facts,
+                    web_search_meta=web_search_meta,
+                    step_log=step_log,
+                    trace=trace_data,
+                    action_receipt=action_receipt,
+                )
 
     # Exceeded max steps — return whatever we have
     return AgentResult(

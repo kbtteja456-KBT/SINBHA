@@ -152,3 +152,71 @@ class TestLatencyOptimizations:
         assert res.proposal["sound_mode"] == "voice"
         assert mock_relay.get_device_supported_tools.call_count == 0
         assert mock_db.get_setting.call_count == 0
+
+    @pytest.mark.asyncio
+    async def test_open_app_fast_path_skips_redundant_db_and_second_llm_round(self):
+        mock_db = MagicMock()
+        mock_db.get_emergency_stopped.return_value = False
+        mock_db.get_setting.side_effect = AssertionError("Should use preloaded user_settings")
+        mock_db.get_user_devices.side_effect = AssertionError("Should use preloaded raw_user_devices")
+
+        raw_dev = {
+            "device_id": "phone_1",
+            "name": "Phone",
+            "platform": "android",
+            "status": "trusted",
+            "is_online": True,
+            "supported_tools": ["open_app", "open_url", "send_note", "ring_phone"],
+            "installed_apps": [{"name": "WhatsApp", "package": "com.whatsapp"}],
+        }
+
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.resolve_installed_apps_candidates.return_value = [{"name": "WhatsApp", "package": "com.whatsapp", "score": 1.0}]
+        mock_relay.get_device_supported_tools.side_effect = AssertionError("Should use preloaded supported_tools")
+        mock_relay.relay_command = AsyncMock(return_value={"success": True, "result": "relayed"})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"package": "com.whatsapp"}}
+        )
+
+        llm_mock = AsyncMock(
+            return_value={
+                "success": True,
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "tc_open",
+                            "function": {
+                                "name": "open_app",
+                                "arguments": json.dumps({"name": "whatsapp", "target_device": "phone"}),
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+                "provider": "groq",
+                "model": "openai/gpt-oss-20b",
+            }
+        )
+
+        with patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "api_key": "k", "model": "openai/gpt-oss-20b", "endpoint": "https://api.groq.com/openai/v1/chat/completions"}), \
+             patch("app.agent_loop._get_fallback_candidates", return_value=[]), \
+             patch("app.agent_loop._call_llm_with_tools", new=llm_mock):
+            res = await run_agent_loop(
+                user_id=1,
+                user_message="open whatsapp on my phone",
+                chat_history=[],
+                remembered_facts=[],
+                user_devices=[raw_dev],
+                db_module=mock_db,
+                relay_manager=mock_relay,
+                active_provider="auto",
+                all_settings={"preferred_browser": "chrome"},
+                raw_user_devices=[raw_dev],
+            )
+
+        assert res.confirmation_card is None
+        assert "Opened WhatsApp on Phone" in res.reply
+        assert llm_mock.call_count == 1
+

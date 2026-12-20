@@ -138,7 +138,7 @@ class CommandRelayManager:
         return []
 
     def resolve_installed_apps_candidates(
-        self, user_id: int, device_id: str, app_query: str, limit: int = 5
+        self, user_id: int, device_id: str, app_query: str, limit: int = 5, preloaded_apps: Optional[List[dict]] = None
     ) -> List[dict]:
         """
         Step C2.7 Item 4: App resolution returning top candidates (name, package, confidence, score)
@@ -146,7 +146,7 @@ class CommandRelayManager:
         so the AI chooses.
         """
         import difflib
-        apps = self.get_device_installed_apps(user_id, device_id)
+        apps = preloaded_apps if preloaded_apps is not None else self.get_device_installed_apps(user_id, device_id)
         if not apps:
             # Common defaults when device apps have not synced yet
             apps = [
@@ -891,12 +891,11 @@ class CommandRelayManager:
         # 7. Target Capabilities & Permission Level gating (Rule 4)
         # Step C2.9 & C2.10: Refuse remote commands from a client older than minimum supported version
         client_ver = target_dev.get("client_version")
-        live_tel = self.get_device_telemetry(user_id, target_id)
-        if live_tel and live_tel.get("version"):
-            live_v = live_tel.get("version")
-            if live_v and (not client_ver or live_v != client_ver):
-                client_ver = live_v
-                db.update_device_presence(user_id, target_id, client_version=live_v)
+        mem_caps = self.device_capabilities.get((user_id, target_id), {})
+        live_v = mem_caps.get("app_version")
+        if live_v and (not client_ver or live_v != client_ver):
+            client_ver = live_v
+            db.update_device_presence(user_id, target_id, client_version=live_v)
         target_platform = (target_dev.get("platform") or "").lower()
         dev_type = "phone" if target_platform in ("android", "phone", "mobile") else "laptop"
         from app.version import is_client_version_supported, get_effective_min_version
@@ -922,8 +921,8 @@ class CommandRelayManager:
                 "needs_update": True
             }
 
-        # Step C2.7 Item 3: Check if target client supports this command type
-        supported_tools = self.get_device_supported_tools(user_id, target_id, target_dev.get("platform"))
+        # Step C2.7 Item 3: Check if target client supports this command type (use loaded record or memory first)
+        supported_tools = target_dev.get("supported_tools") or mem_caps.get("supported_tools") or self.get_default_supported_tools(target_dev.get("platform"))
         if not is_command_supported_by_device(cmd_type, target_dev.get("platform"), supported_tools):
             db.log_audit(
                 user_id,
