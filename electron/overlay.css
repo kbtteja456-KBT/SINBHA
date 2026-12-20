@@ -42,12 +42,74 @@ html, body {
   position: absolute;
   top: 0;
   left: 0;
-  width: 270px;
-  height: 300px;
+  width: 250px;
+  height: 290px;
   will-change: transform, opacity;
-  transform: translate3d(calc(100vw - 300px), calc(100vh - 350px), 0);
+  transform: translate3d(calc(100vw - 292px), 56px, 0);
   transition: transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1);
+  display: block;
+}
+
+.overlay-flight-wrapper.is-idle-perch {
+  display: block;
+  width: 136px;
+  height: 196px;
+  transform: translate3d(calc(100vw - 154px), 46px, 0);
+  animation: birdPerchFloat 4.2s ease-in-out infinite alternate;
+}
+
+.overlay-flight-wrapper.is-idle-perch #frameFlyWebp,
+.overlay-flight-wrapper.is-idle-perch #frameWingsUp,
+.overlay-flight-wrapper.is-idle-perch #frameWingsDown {
+  opacity: 0;
   display: none;
+}
+
+.overlay-flight-wrapper.is-idle-perch #frameLanded {
+  opacity: 1;
+  display: block;
+}
+
+.overlay-flight-wrapper.is-idle-perch .overlay-bird-shadow {
+  opacity: 0.42;
+  animation: none;
+}
+
+.overlay-idle-hint {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  background: rgba(255, 255, 255, 0.94);
+  color: #be185d;
+  border: 1px solid #fbcfe8;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 6px 14px rgba(190, 24, 93, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.overlay-flight-wrapper.is-idle-perch .overlay-bird-actor:hover .overlay-idle-hint {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.overlay-flight-wrapper:not(.is-idle-perch) .overlay-idle-hint {
+  display: none !important;
+}
+
+@keyframes birdPerchFloat {
+  0% {
+    transform: translate3d(calc(100vw - 154px), 46px, 0) translateY(0px);
+  }
+  100% {
+    transform: translate3d(calc(100vw - 154px), 46px, 0) translateY(-4px);
+  }
 }
 
 .overlay-bird-actor {
@@ -103,17 +165,18 @@ html, body {
 /* State: Flying */
 .overlay-flight-wrapper.is-flying {
   display: block;
-  animation: desktopBirdFlight 4.5s cubic-bezier(0.25, 1, 0.4, 1) forwards;
+  width: 250px;
+  height: 290px;
+  animation: desktopBirdFlight 3.8s cubic-bezier(0.25, 1, 0.4, 1) forwards;
 }
 
-.overlay-flight-wrapper.is-flying #frameWingsUp {
-  animation: wingFlapUp 0.22s infinite steps(1);
+.overlay-flight-wrapper.is-flying #frameFlyWebp {
+  opacity: 1;
+  display: block;
 }
 
-.overlay-flight-wrapper.is-flying #frameWingsDown {
-  animation: wingFlapDown 0.22s infinite steps(1);
-}
-
+.overlay-flight-wrapper.is-flying #frameWingsUp,
+.overlay-flight-wrapper.is-flying #frameWingsDown,
 .overlay-flight-wrapper.is-flying #frameLanded {
   opacity: 0;
   display: none;
@@ -129,59 +192,58 @@ html, body {
   50%, 100% { opacity: 1; visibility: visible; }
 }
 
-/* State: Flying in Reverse (Taking off smoothly back to top-left) */
+/* State: Flying in Reverse (Taking off smoothly back to top-right perch) */
 .overlay-flight-wrapper.is-flying-reverse {
   display: block !important;
+  width: 250px;
+  height: 290px;
   pointer-events: none !important;
-  transition: transform 1.7s cubic-bezier(0.32, 0, 0.67, 0), opacity 0.5s ease 1.2s !important;
 }
 
-.overlay-flight-wrapper.is-flying-reverse #frameWingsUp {
-  animation: wingFlapUp 0.18s infinite steps(1) !important;
+.overlay-flight-wrapper.is-flying-reverse #frameFlyWebp {
   display: block !important;
   opacity: 1 !important;
 }
 
-.overlay-flight-wrapper.is-flying-reverse #frameWingsDown {
-  animation: wingFlapDown 0.18s infinite steps(1) !important;
-  display: block !important;
-  opacity: 1 !important;
-}
-
+.overlay-flight-wrapper.is-flying-reverse #frameWingsUp,
+.overlay-flight-wrapper.is-flying-reverse #frameWingsDown,
 .overlay-flight-wrapper.is-flying-reverse #frameLanded {
   opacity: 0 !important;
   display: none !important;
 }
 
-/* Smooth Curved Trajectory across whatever app the user is running */
+/* Smooth Curved Flight from top-right perch across screen & landing in reminder spot */
 @keyframes desktopBirdFlight {
   0% {
-    transform: translate3d(-320px, 12vh, 0) scale(0.65) rotate(-9deg);
-    filter: drop-shadow(0 30px 24px rgba(0, 0, 0, 0.12));
+    transform: translate3d(calc(100vw - 170px), 46px, 0) scale(0.56) rotate(-6deg);
+    filter: drop-shadow(0 18px 18px rgba(0, 0, 0, 0.16));
   }
-  25% {
-    transform: translate3d(28vw, 22vh, 0) scale(0.95) rotate(7deg);
-    filter: drop-shadow(0 22px 28px rgba(0, 0, 0, 0.2));
+  28% {
+    transform: translate3d(58vw, 18vh, 0) scale(0.95) rotate(-10deg);
+    filter: drop-shadow(0 24px 28px rgba(0, 0, 0, 0.22));
   }
-  55% {
-    transform: translate3d(60vw, 36vh, 0) scale(1.1) rotate(-4deg);
-    filter: drop-shadow(0 32px 36px rgba(0, 0, 0, 0.26));
+  58% {
+    transform: translate3d(34vw, 24vh, 0) scale(1.06) rotate(7deg);
+    filter: drop-shadow(0 30px 32px rgba(0, 0, 0, 0.24));
   }
-  80% {
-    transform: translate3d(calc(100vw - 340px), calc(100vh - 400px), 0) scale(0.96) rotate(3deg);
+  84% {
+    transform: translate3d(calc(100vw - 320px), 96px, 0) scale(0.98) rotate(3deg);
   }
   100% {
-    transform: translate3d(calc(100vw - 300px), calc(100vh - 350px), 0) scale(0.9) rotate(0deg);
+    transform: translate3d(calc(100vw - 292px), 56px, 0) scale(1) rotate(0deg);
   }
 }
 
-/* State: Landed in corner */
+/* State: Landed in top-right reminder spot */
 .overlay-flight-wrapper.is-landed {
   display: block;
-  transform: translate3d(calc(100vw - 300px), calc(100vh - 350px), 0);
+  width: 250px;
+  height: 290px;
+  transform: translate3d(calc(100vw - 292px), 56px, 0);
   animation: birdBreathing 3.6s ease-in-out infinite alternate;
 }
 
+.overlay-flight-wrapper.is-landed #frameFlyWebp,
 .overlay-flight-wrapper.is-landed #frameWingsUp,
 .overlay-flight-wrapper.is-landed #frameWingsDown {
   opacity: 0;
@@ -195,10 +257,10 @@ html, body {
 
 @keyframes birdBreathing {
   0% {
-    transform: translate3d(calc(100vw - 300px), calc(100vh - 350px), 0) translateY(0);
+    transform: translate3d(calc(100vw - 292px), 56px, 0) translateY(0);
   }
   100% {
-    transform: translate3d(calc(100vw - 300px), calc(100vh - 350px), 0) translateY(-6px);
+    transform: translate3d(calc(100vw - 292px), 56px, 0) translateY(-6px);
   }
 }
 
@@ -262,8 +324,8 @@ html, body {
    ======================================================== */
 .overlay-action-popup {
   position: fixed;
-  bottom: 90px;
-  right: 320px;
+  top: 72px;
+  right: 300px;
   width: 310px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(12px);
@@ -274,6 +336,119 @@ html, body {
   padding: 16px;
   z-index: 10000;
   animation: popupSlideIn 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ========================================================
+   QUICK-TEXT MINI CHAT POPUP (TOP-RIGHT IDLE PERCH)
+   ======================================================== */
+.overlay-quick-chat {
+  position: fixed;
+  top: 56px;
+  right: 170px;
+  width: 340px;
+  max-height: 430px;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-radius: 20px;
+  border: 1.5px solid #fbcfe8;
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22), 0 4px 14px rgba(219, 39, 119, 0.16);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 10002;
+  animation: popupSlideIn 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.qc-mini-btn {
+  margin-left: auto;
+  margin-right: 6px;
+  background: #fdf2f8;
+  color: #be185d;
+  border: 1px solid #fbcfe8;
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.qc-mini-btn:hover {
+  background: #fce7f3;
+}
+
+.qc-messages {
+  max-height: 250px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 2px;
+}
+
+.qc-msg {
+  padding: 8px 11px;
+  border-radius: 13px;
+  font-size: 0.8rem;
+  line-height: 1.38;
+  max-width: 90%;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+}
+
+.qc-ai {
+  align-self: flex-start;
+  background: #fdf2f8;
+  color: #1f2937;
+  border: 1px solid #fce7f3;
+}
+
+.qc-user {
+  align-self: flex-end;
+  background: linear-gradient(135deg, #f472b6 0%, #db2777 100%);
+  color: #ffffff;
+}
+
+.qc-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid #fce7f3;
+  padding-top: 8px;
+}
+
+.qc-input {
+  flex: 1;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1.5px solid #f9a8d4;
+  background: #fff5f8;
+  font-size: 0.82rem;
+  color: #1f2937;
+  outline: none;
+}
+
+.qc-input:focus {
+  border-color: #db2777;
+  background: #ffffff;
+  box-shadow: 0 0 0 2px rgba(219, 39, 119, 0.16);
+}
+
+.qc-send-btn {
+  border: none;
+  border-radius: 12px;
+  padding: 8px 13px;
+  background: linear-gradient(135deg, #f472b6 0%, #db2777 100%);
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.qc-send-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 @keyframes popupSlideIn {
@@ -506,13 +681,18 @@ html, body {
   .overlay-flight-wrapper {
     animation: none !important;
     transition: none !important;
-    transform: translate3d(calc(100vw - 300px), calc(100vh - 350px), 0) !important;
+    transform: translate3d(calc(100vw - 292px), 56px, 0) !important;
+  }
+
+  .overlay-flight-wrapper.is-idle-perch {
+    transform: translate3d(calc(100vw - 154px), 46px, 0) !important;
   }
 
   .overlay-flight-wrapper.is-flying {
     animation: none !important;
   }
 
+  .overlay-flight-wrapper #frameFlyWebp,
   .overlay-flight-wrapper #frameWingsUp,
   .overlay-flight-wrapper #frameWingsDown {
     display: none !important;
@@ -571,7 +751,8 @@ html, body {
 .screen-agent-banner {
   position: absolute;
   top: 16px;
-  right: 24px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 12px;

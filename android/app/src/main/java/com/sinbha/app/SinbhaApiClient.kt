@@ -163,6 +163,57 @@ class SinbhaApiClient(private val context: Context) {
         }
     }
 
+    suspend fun sendChat(message: String, tzOffsetMins: Int, tzName: String): JSONObject? = withContext(Dispatchers.IO) {
+        val token = prefs.sessionToken?.takeIf { it.isNotBlank() } ?: prefs.commandToken
+        if (token.isNullOrBlank()) {
+            return@withContext JSONObject().apply { put("auth_required", true) }
+        }
+        try {
+            val url = URL("${prefs.backendUrl}/api/chat")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Cookie", "sinbha_session=$token")
+                setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                setRequestProperty("X-Client-Version", BuildConfig.VERSION_NAME)
+                connectTimeout = 12000
+                readTimeout = 45000
+                doOutput = true
+            }
+
+            val body = JSONObject().apply {
+                put("message", message)
+                put("tz_offset_minutes", tzOffsetMins)
+                put("tz_name", tzName)
+            }.toString()
+
+            OutputStreamWriter(conn.outputStream).use { it.write(body) }
+
+            val code = conn.responseCode
+            if (code == 401) {
+                conn.disconnect()
+                return@withContext JSONObject().apply { put("auth_required", true) }
+            }
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
+            conn.disconnect()
+            return@withContext try {
+                JSONObject(responseText).apply { put("http_status", code) }
+            } catch (e: Exception) {
+                JSONObject().apply {
+                    put("http_status", code)
+                    put("error", responseText)
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            return@withContext JSONObject().apply {
+                put("error", e.message ?: "Network error")
+            }
+        }
+    }
+
     suspend fun fetchUpcomingReminders(): List<ReminderItem>? = withContext(Dispatchers.IO) {
         val token = prefs.sessionToken ?: return@withContext null
         val list = mutableListOf<ReminderItem>()

@@ -1328,6 +1328,261 @@ async function safePressKeys(keys) {
   });
 }
 
+// ========================================================
+// Desktop UI Automation & Safe Screen Control (Jarvis PC Control)
+// Fixed static PowerShell scripts via EncodedCommand (no user shell injection).
+// ========================================================
+
+const DESKTOP_SENSITIVE_WINDOW_KEYWORDS = [
+  'password', 'bitwarden', '1password', 'lastpass', 'keepass',
+  'bank', 'netbanking', 'upi', 'paytm', 'phonepe', 'google pay', 'gpay',
+  'otp', 'cvv', 'credit card', 'debit card', 'pin', 'incognito', 'inprivate',
+  'authenticator'
+];
+
+function isSensitiveDesktopWindow(title) {
+  if (!title || typeof title !== 'string') return false;
+  const low = title.toLowerCase();
+  return DESKTOP_SENSITIVE_WINDOW_KEYWORDS.some((kw) => low.includes(kw));
+}
+
+function encodePowershellUtf16(script) {
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+function runStaticPowershellJson(script, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    const encoded = encodePowershellUtf16(script);
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      { shell: false, windowsHide: true, timeout: timeoutMs },
+      (err, stdout) => {
+        if (err || !stdout) {
+          return resolve({ ok: false, error: err ? err.message : 'Empty output' });
+        }
+        try {
+          const parsed = JSON.parse(stdout.trim());
+          resolve({ ok: true, data: parsed });
+        } catch (parseErr) {
+          resolve({ ok: false, error: `Invalid UIA output: ${parseErr.message}` });
+        }
+      }
+    );
+  });
+}
+
+async function dumpDesktopUiTree() {
+  const activeWin = await getActiveWindowInfo();
+  const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
+  if (isSensitiveDesktopWindow(fgTitle)) {
+    return {
+      success: false,
+      blocked: true,
+      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+      window_title: fgTitle,
+      message: `Desktop control blocked for privacy: active window '${fgTitle}' appears sensitive (banking/password/OTP).`
+    };
+  }
+
+  const psScript = `
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinScreen { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c); }'
+[WinScreen]::SetProcessDPIAware() | Out-Null
+$hwnd = [WinScreen]::GetForegroundWindow()
+$sb = New-Object System.Text.StringBuilder 256
+[WinScreen]::GetWindowText($hwnd, $sb, 256) | Out-Null
+$title = $sb.ToString()
+$sw = [WinScreen]::GetSystemMetrics(0)
+$sh = [WinScreen]::GetSystemMetrics(1)
+$nodes = New-Object System.Collections.ArrayList
+$visLines = New-Object System.Collections.ArrayList
+if ($hwnd -ne [IntPtr]::Zero) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+    if ($root -ne $null) {
+      $cond = [System.Windows.Automation.Condition]::TrueCondition
+      $walker = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+      $maxScan = [Math]::Min($walker.Count, 180)
+      for ($i = 0; $i -lt $maxScan; $i++) {
+        $el = $walker.Item($i)
+        if ($null -eq $el) { continue }
+        $c = $el.Current
+        if ($c.IsOffscreen -or -not $c.IsEnabled) { continue }
+        $name = if ($c.Name) { $c.Name.Trim() } else { "" }
+        $ct = if ($c.ControlType -and $c.ControlType.ProgrammaticName) { $c.ControlType.ProgrammaticName.Replace("ControlType.", "") } else { "" }
+        $isInteractive = $ct -in @("Button","Edit","CheckBox","RadioButton","ComboBox","ListItem","MenuItem","TabItem","Hyperlink","ToggleSwitch","Slider")
+        if (-not $name -and -not $isInteractive) { continue }
+        $rect = $c.BoundingRectangle
+        $cx = -1; $cy = -1
+        if (-not [double]::IsInfinity($rect.Width) -and $rect.Width -gt 2 -and $rect.Height -gt 2) {
+          $cx = [int]($rect.Left + ($rect.Width / 2))
+          $cy = [int]($rect.Top + ($rect.Height / 2))
+        }
+        if ($name -and $visLines.Count -lt 60) { [void]$visLines.Add($name) }
+        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 45) {
+          $isPwd = [bool]$c.IsPassword
+          [void]$nodes.Add(@{
+            name = $name
+            role = $ct
+            automation_id = if ($c.AutomationId) { $c.AutomationId } else { "" }
+            is_clickable = ($ct -ne "Edit")
+            is_editable = ($ct -eq "Edit")
+            is_password = $isPwd
+            bounds = @{ center_x = $cx; center_y = $cy }
+          })
+        }
+      }
+    }
+  } catch {}
+}
+@{
+  window_title = $title
+  screen_width = $sw
+  screen_height = $sh
+  nodes = $nodes
+  visible_text = ($visLines -join [Environment]::NewLine)
+} | ConvertTo-Json -Depth 5 -Compress
+`.trim();
+
+  const res = await runStaticPowershellJson(psScript, 6000);
+  if (!res.ok || !res.data) {
+    return {
+      success: false,
+      error: res.error || 'UIA_DUMP_FAILED',
+      window_title: fgTitle,
+      message: `Could not inspect active Windows UI tree (${res.error || 'timeout'}).`
+    };
+  }
+  const d = res.data;
+  const nodes = Array.isArray(d.nodes) ? d.nodes : (d.nodes ? [d.nodes] : []);
+  if (isSensitiveDesktopWindow(d.window_title)) {
+    return {
+      success: false,
+      blocked: true,
+      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+      window_title: d.window_title,
+      message: `Desktop control blocked for privacy: active window '${d.window_title}' appears sensitive.`
+    };
+  }
+  return {
+    success: true,
+    window_title: d.window_title || fgTitle || 'Windows Desktop',
+    screen_width: Number(d.screen_width) || 1920,
+    screen_height: Number(d.screen_height) || 1080,
+    nodes,
+    visible_text: String(d.visible_text || '')
+  };
+}
+
+function safeClickDesktopPoint(rawX, rawY) {
+  const x = Math.round(Number(rawX));
+  const y = Math.round(Number(rawY));
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 8192 || y > 4320) {
+    return Promise.resolve({ success: false, error: 'Invalid screen coordinates' });
+  }
+  const psScript = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MouseAct { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, IntPtr dwExtraInfo); }'
+[MouseAct]::SetProcessDPIAware() | Out-Null
+[MouseAct]::SetCursorPos(${x}, ${y}) | Out-Null
+Start-Sleep -Milliseconds 40
+[MouseAct]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 30
+[MouseAct]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+@{ success = $true; x = ${x}; y = ${y} } | ConvertTo-Json -Compress
+`.trim();
+
+  return runStaticPowershellJson(psScript, 3000).then((r) =>
+    r.ok ? { success: true, message: `Clicked (${x}, ${y})`, x, y } : { success: false, error: r.error || 'CLICK_FAILED' }
+  );
+}
+
+function safeScrollDesktop(direction) {
+  const isUp = String(direction || '').toLowerCase() === 'up' || String(direction || '').toLowerCase() === 'backward';
+  const delta = isUp ? 360 : -360;
+  const psScript = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WheelAct { [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, IntPtr dwExtraInfo); }'
+[WheelAct]::mouse_event(0x0800, 0, 0, ${delta}, [IntPtr]::Zero)
+@{ success = $true } | ConvertTo-Json -Compress
+`.trim();
+  return runStaticPowershellJson(psScript, 2500).then((r) =>
+    r.ok ? { success: true, message: `Scrolled ${isUp ? 'up' : 'down'}` } : { success: false, error: r.error || 'SCROLL_FAILED' }
+  );
+}
+
+async function safeDesktopScreenAction(payload) {
+  const p = (payload && typeof payload === 'object') ? payload : {};
+  const action = String(p.action || 'dump_tree').trim().toLowerCase();
+
+  if (action === 'dump_tree') {
+    return dumpDesktopUiTree();
+  }
+
+  const activeWin = await getActiveWindowInfo();
+  const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
+  if (action !== 'open_app' && action !== 'open_settings' && isSensitiveDesktopWindow(fgTitle)) {
+    return {
+      success: false,
+      blocked: true,
+      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+      message: `Action '${action}' blocked on sensitive window '${fgTitle}'.`
+    };
+  }
+
+  if (action === 'open_app') {
+    return safeLaunchDesktopApp(p.package || p.app || p.target || p.text || '');
+  }
+  if (action === 'open_settings') {
+    return safeOpenSettings(p.page || p.target || 'settings');
+  }
+  if (action === 'type_text') {
+    return safeTypeInput({ text: p.text || '', press_enter: Boolean(p.press_enter) });
+  }
+  if (action === 'press_keys') {
+    return safePressKeys(p.keys || 'enter');
+  }
+  if (action === 'scroll' || action === 'scroll_forward' || action === 'scroll_backward') {
+    const dir = p.direction || (action === 'scroll_backward' ? 'up' : 'down');
+    return safeScrollDesktop(dir);
+  }
+  if (action === 'press_back') {
+    return safePressKeys('alt+left');
+  }
+  if (action === 'click_point' || action === 'tap_coordinates') {
+    return safeClickDesktopPoint(p.x, p.y);
+  }
+  if (action === 'click_element' || action === 'tap_element') {
+    const target = String(p.target || '').trim();
+    if (!target) {
+      return { success: false, error: 'Missing target element name' };
+    }
+    const tree = await dumpDesktopUiTree();
+    if (!tree.success) return tree;
+    const nodes = tree.nodes || [];
+    const lowTarget = target.toLowerCase();
+    let match = nodes.find((n) => String(n.name || '').trim().toLowerCase() === lowTarget);
+    if (!match) {
+      match = nodes.find((n) => String(n.name || '').toLowerCase().includes(lowTarget));
+    }
+    if (!match || !match.bounds) {
+      return { success: false, error: 'ELEMENT_NOT_FOUND', message: `Element '${target}' not found in '${tree.window_title}'.` };
+    }
+    if (match.is_password) {
+      return { success: false, error: 'SECRET_FIELD_REFUSED', message: 'Password field interaction refused.' };
+    }
+    const clickRes = await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
+    return {
+      ...clickRes,
+      target: match.name || target,
+      window_title: tree.window_title,
+      message: clickRes.success ? `Clicked '${match.name || target}' in '${tree.window_title}'` : clickRes.error
+    };
+  }
+
+  return { success: false, error: `Unsupported desktop_screen_action: ${action}` };
+}
+
 module.exports = {
   FORBIDDEN_SHELL_CHARS_REGEX,
   ALLOWED_APP_TARGETS,
@@ -1341,6 +1596,7 @@ module.exports = {
   safeLaunchDesktopApp,
   safeOpenSettings,
   safeTypeInput,
+  safeDesktopScreenAction,
   safeLockWorkstation,
   safeGetDesktopBattery,
   buildInstalledAppsIndex,

@@ -19,6 +19,12 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.35': [
+      '🦜 Perched Quetzal Quick-Text on Windows & Phone top-right corner — tap the bird anytime to text SINBHA without opening the full app',
+      '🕊️ Smooth curved reminder flight & return: reminders fly from the top-right perch and glide cleanly back when Done or Snoozed',
+      '⚡ Instant Windows Laptop WebSocket relay + Turn-by-Turn Jarvis Text Skydive & Phone↔Laptop UI Automation across every app',
+      '🌐 Updated 3D SINBHA Connectivity Globe website with smooth scroll-reveal animations'
+    ],
     '1.4.34': [
       '🤖 Fixed "✓ Yes, proceed" confirmation cards so Phone Text Skydive, Draft WhatsApp Replies, and Screen Actions execute end-to-end when confirmed',
       '⚡ Fixed HTTP 400 fallback issues across Groq + Gemini tool schemas and accelerated Text Skydive multi-step UI accuracy',

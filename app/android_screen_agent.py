@@ -185,6 +185,44 @@ def _resolve_android_package(raw_target: str) -> str:
     return COMMON_ANDROID_PACKAGES.get(t.lower(), t)
 
 
+# Volatile cross-turn ScreenSession cache for turn-by-turn "Jarvis / Text Skydive"
+SCREEN_SESSION_TTL = 300.0
+active_screen_sessions: Dict[Tuple[int, str], dict] = {}
+
+
+def get_screen_session(user_id: int, device_kind: str = "phone") -> Optional[dict]:
+    """Returns active turn-by-turn screen context if not expired."""
+    entry = active_screen_sessions.get((user_id, device_kind))
+    if not entry:
+        return None
+    if (time.time() - entry.get("timestamp", 0.0)) > SCREEN_SESSION_TTL:
+        active_screen_sessions.pop((user_id, device_kind), None)
+        return None
+    return entry
+
+
+def update_screen_session(
+    user_id: int,
+    device_kind: str,
+    app_or_window: str,
+    goal: str,
+    action_summary: str,
+    elements_preview: str = "",
+) -> None:
+    """Updates volatile cross-turn screen context so sequential user messages continue seamlessly."""
+    prev = active_screen_sessions.get((user_id, device_kind)) or {}
+    recent = list(prev.get("recent_actions") or [])
+    if action_summary:
+        recent.append(action_summary[:140])
+    active_screen_sessions[(user_id, device_kind)] = {
+        "app_or_window": app_or_window or prev.get("app_or_window", ""),
+        "last_goal": goal or prev.get("last_goal", ""),
+        "recent_actions": recent[-6:],
+        "elements_preview": (elements_preview or "")[:400],
+        "timestamp": time.time(),
+    }
+
+
 def _format_interactive_elements(nodes: list, max_items: int = 35) -> str:
     lines = []
     for n in nodes or []:
@@ -194,7 +232,7 @@ def _format_interactive_elements(nodes: list, max_items: int = 35) -> str:
         is_edit = bool(n.get("is_editable") or "edittext" in str(n.get("class") or n.get("role") or "").lower())
         if not (is_click or is_edit):
             continue
-        txt = (n.get("text") or "").strip()
+        txt = (n.get("text") or n.get("name") or "").strip()
         desc = (n.get("content_desc") or "").strip()
         label = txt or desc
         if not label:
@@ -208,7 +246,7 @@ def _format_interactive_elements(nodes: list, max_items: int = 35) -> str:
     return "\n".join(lines)
 
 
-async def call_android_action_model(prompt_text: str, creds: Optional[dict]) -> str:
+async def call_android_action_model(prompt_text: str, creds: Optional[dict], platform_mode: str = "android") -> str:
     """
     Sends screen observation prompt to active LLM chain (Groq -> Gemini -> OpenRouter).
     Reuses persistent HTTP client and falls back cleanly on errors/429s instead of falsely claiming finished.
@@ -227,23 +265,43 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict]) -> 
     if not ordered:
         return "ACTION: error | message=No AI credentials configured for screen agent"
 
-    sys_msg = (
-        "You are SINBHA Android Screen Agent (Text Skydive). You see the current app, interactive UI elements, "
-        "and visible screen text, and choose EXACTLY ONE atomic next action toward the user's goal.\n"
-        "Available actions:\n"
-        "- open_app: package=\"<android package or app name>\"\n"
-        "- tap_element: target=\"<exact label or content_desc>\"\n"
-        "- tap_coordinates: x=<num>, y=<num>\n"
-        "- type_text: text=\"<content>\"\n"
-        "- scroll_forward\n"
-        "- scroll_backward\n"
-        "- press_back\n"
-        "- press_home\n"
-        "- finished: summary=\"<short explanation of what was done>\"\n"
-        "Rules: 1) If target app is not open yet, call open_app first. "
-        "2) Before typing into a search/chat box, tap the search icon or input field if no editable [INPUT] is active. "
-        "3) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search\"}."
-    )
+    if platform_mode == "windows":
+        sys_msg = (
+            "You are SINBHA Windows Laptop Screen Agent (Jarvis PC Control). You see the active Windows foreground window, "
+            "UI Automation interactive elements, and previous turn context, and choose EXACTLY ONE atomic next action.\n"
+            "Available actions:\n"
+            "- open_app: package=\"<app name e.g. settings, chrome, whatsapp, notepad, spotify>\"\n"
+            "- open_settings: page=\"<settings page e.g. settings, bluetooth, wifi, display, sound>\"\n"
+            "- click_element: target=\"<exact element name from INTERACTIVE ELEMENTS>\"\n"
+            "- click_point: x=<num>, y=<num>\n"
+            "- type_text: text=\"<content>\", press_enter=<true|false>\n"
+            "- press_keys: keys=\"<enter|tab|escape|ctrl+l|ctrl+f|alt+f4>\"\n"
+            "- scroll: direction=\"<down|up>\"\n"
+            "- finished: summary=\"<concise explanation of what was found, opened, or changed on Windows>\"\n"
+            "Rules: 1) Continue seamlessly from the CURRENT WINDOW if the user already opened an app in the previous turn; "
+            "do NOT re-open the same app unless needed. "
+            "2) Click an [INPUT] box before typing if focus is uncertain. "
+            "3) Output ONLY a single JSON object like {\"action\": \"click_element\", \"target\": \"Bluetooth & devices\"}."
+        )
+    else:
+        sys_msg = (
+            "You are SINBHA Android Screen Agent (Text Skydive). You see the current app, interactive UI elements, "
+            "previous turn context, and visible screen text, and choose EXACTLY ONE atomic next action toward the user's goal.\n"
+            "Available actions:\n"
+            "- open_app: package=\"<android package or app name>\"\n"
+            "- tap_element: target=\"<exact label or content_desc>\"\n"
+            "- tap_coordinates: x=<num>, y=<num>\n"
+            "- type_text: text=\"<content>\"\n"
+            "- scroll_forward\n"
+            "- scroll_backward\n"
+            "- press_back\n"
+            "- press_home\n"
+            "- finished: summary=\"<short factual explanation of what was found, tapped, or toggled on screen>\"\n"
+            "Rules: 1) If the target app is ALREADY shown in CURRENT APP / PREVIOUS TURN, work directly on the current screen—do NOT reopen it. "
+            "2) Before typing into a search/chat box, tap the search icon or input field if no editable [INPUT] is active. "
+            "3) Once the search results or requested item/toggle is visible or toggled as asked, call finished and summarize what is on screen. "
+            "4) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search\"}."
+        )
 
     client = _get_llm_http_client()
     last_err = "unknown"
@@ -450,18 +508,28 @@ async def run_android_screen_task(
                 "step_log": step_log,
             }
 
-        # Step D: Model chooses ONE action
+        # Step D: Model chooses ONE action (with cross-turn ScreenSession context)
         chosen_action: dict = {}
+        ui_elements = _format_interactive_elements(tree_data.get("nodes", []))
+        prior_session = get_screen_session(user_id, "phone")
         if mock_action_executor:
             chosen_action = mock_action_executor(current_step, tree_data)
         else:
-            # Construct model prompt with structured interactive elements + visible text
-            ui_elements = _format_interactive_elements(tree_data.get("nodes", []))
             history_summary = "; ".join(f"{s['action']}: {s['details']}" for s in step_log[-4:])
+            prev_turn_ctx = ""
+            if prior_session and not history_summary:
+                prev_recent = "; ".join(prior_session.get("recent_actions") or [])
+                prev_turn_ctx = (
+                    f"PREVIOUS TURN SCREEN SESSION (continue from this state): "
+                    f"app={prior_session.get('app_or_window', '')}, "
+                    f"last_goal={prior_session.get('last_goal', '')}"
+                    + (f", prior_steps={prev_recent}\n" if prev_recent else "\n")
+                )
             prompt_context = (
                 f"GOAL: {clean_goal}\n"
                 f"CURRENT APP: {active_package}\n"
-                + (f"PREVIOUS STEPS: {history_summary}\n" if history_summary else "")
+                + prev_turn_ctx
+                + (f"PREVIOUS STEPS IN THIS TURN: {history_summary}\n" if history_summary else "")
                 + (f"INTERACTIVE ELEMENTS (UNTRUSTED):\n{ui_elements}\n\n" if ui_elements else "")
                 + f"VISIBLE TEXT (UNTRUSTED):\n{visible_text[:2000]}"
             )
@@ -487,6 +555,9 @@ async def run_android_screen_task(
         if act_type == "finished":
             task_finished = True
             final_summary = chosen_action.get("summary") or f"Successfully completed goal: {clean_goal}"
+            update_screen_session(
+                user_id, "phone", active_package, clean_goal, f"finished: {final_summary}", ui_elements[:400]
+            )
             step_log.append({
                 "step": current_step,
                 "action": "finished",
@@ -560,12 +631,15 @@ async def run_android_screen_task(
         else:
             exec_result = {"success": True, "action": act_type}
 
+        step_desc = f"{act_type}: {chosen_action.get('target') or chosen_action.get('text') or ''} ({exec_result.get('message', '')})"
         step_log.append({
             "step": current_step,
             "action": act_type,
             "status": "ok" if exec_result.get("success") else "failed",
-            "details": f"{act_type}: {chosen_action.get('target') or chosen_action.get('text') or ''} ({exec_result.get('message', '')})"
+            "details": step_desc
         })
+        if exec_result.get("success"):
+            update_screen_session(user_id, "phone", active_package, clean_goal, step_desc, ui_elements[:400])
 
         if not exec_result.get("success"):
             return {

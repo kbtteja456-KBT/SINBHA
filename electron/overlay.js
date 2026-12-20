@@ -7,8 +7,16 @@
 document.addEventListener("DOMContentLoaded", () => {
   const flightWrapper = document.getElementById("overlayFlightWrapper");
   const birdActor = document.getElementById("overlayBirdActor");
+  const noteEl = document.getElementById("overlayNote");
   const noteTitle = document.getElementById("overlayNoteTitle");
   const noteDue = document.getElementById("overlayNoteDue");
+
+  const quickChatPopup = document.getElementById("overlayQuickChatPopup");
+  const qcMessages = document.getElementById("qcMessages");
+  const qcInput = document.getElementById("qcInput");
+  const qcSendBtn = document.getElementById("qcSendBtn");
+  const qcOpenAppBtn = document.getElementById("qcOpenAppBtn");
+  const qcCloseBtn = document.getElementById("qcCloseBtn");
 
   const actionPopup = document.getElementById("overlayActionPopup");
   const closePopupBtn = document.getElementById("overlayClosePopupBtn");
@@ -43,12 +51,78 @@ document.addEventListener("DOMContentLoaded", () => {
   // Helper to safely update ignore mouse events
   function updateMouseIgnore() {
     if (!window.electronAPI) return;
-    if (isDraggingBird || isMouseOverInteractive) {
+    const quickChatOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+    if (isDraggingBird || isMouseOverInteractive || quickChatOpen) {
       window.electronAPI.setIgnoreMouseEvents(false);
     } else {
       window.electronAPI.setIgnoreMouseEvents(true, { forward: true });
     }
   }
+
+  function closeQuickChat() {
+    if (quickChatPopup) quickChatPopup.style.display = "none";
+    if (window.electronAPI && typeof window.electronAPI.setOverlayFocusable === "function") {
+      window.electronAPI.setOverlayFocusable(false);
+    }
+    const hovered = document.querySelectorAll(".interactive-area:hover");
+    if (hovered.length === 0) {
+      isMouseOverInteractive = false;
+    }
+    updateMouseIgnore();
+  }
+
+  function openQuickChat() {
+    if (!quickChatPopup) return;
+    if (actionPopup) actionPopup.style.display = "none";
+    if (flightWrapper) {
+      const rect = flightWrapper.getBoundingClientRect();
+      let left = rect.left - 352;
+      if (left < 16) left = rect.right + 12;
+      if (left + 340 > window.innerWidth - 16) left = Math.max(16, window.innerWidth - 356);
+      const top = Math.max(16, Math.min(window.innerHeight - 430, rect.top + 8));
+      quickChatPopup.style.left = `${left}px`;
+      quickChatPopup.style.top = `${top}px`;
+      quickChatPopup.style.right = "auto";
+    }
+    quickChatPopup.style.display = "flex";
+    isMouseOverInteractive = true;
+    updateMouseIgnore();
+    if (window.electronAPI && typeof window.electronAPI.setOverlayFocusable === "function") {
+      window.electronAPI.setOverlayFocusable(true).then(() => {
+        if (qcInput) setTimeout(() => qcInput.focus(), 40);
+      });
+    } else if (qcInput) {
+      setTimeout(() => qcInput.focus(), 40);
+    }
+  }
+
+  function enterIdlePerch() {
+    stopAlarmAudioAndSpeech();
+    if (flightTimer) clearTimeout(flightTimer);
+    if (noteEl) noteEl.style.display = "none";
+    if (actionPopup) actionPopup.style.display = "none";
+    if (snoozeMenu) snoozeMenu.style.display = "none";
+    if (flightWrapper) {
+      flightWrapper.classList.remove("is-flying", "is-landed", "is-flying-reverse");
+      flightWrapper.style.display = "block";
+      flightWrapper.style.transform = "";
+      flightWrapper.style.left = "";
+      flightWrapper.style.top = "";
+      flightWrapper.style.opacity = "1";
+      flightWrapper.style.transition = "";
+      flightWrapper.style.animation = "";
+      flightWrapper.classList.add("is-idle-perch");
+    }
+    currentTask = null;
+    currentReminderId = null;
+    isDraggingBird = false;
+    hasDraggedBird = false;
+    isFlyingReverse = false;
+    updateMouseIgnore();
+  }
+
+  // Start perched quietly in the top-right corner on desktop load
+  enterIdlePerch();
 
   // Set up hover tracking for interactive elements
   const interactiveElements = document.querySelectorAll(".interactive-area");
@@ -268,16 +342,18 @@ document.addEventListener("DOMContentLoaded", () => {
     startLoopingAlarmChime();
   }
 
-  // Show bird with forward arrival animation
+  // Show bird with forward arrival animation from top-right perch
   function showBird(task, reminderId) {
     currentTask = task;
     currentReminderId = reminderId;
     isFlyingReverse = false;
+    closeQuickChat();
 
     // Trigger looping alarm experience with voice / tone until dismissed
     triggerAlarmExperience(task);
 
     // Populate note overlay
+    if (noteEl) noteEl.style.display = "flex";
     if (noteTitle) noteTitle.textContent = task.title || "Task Reminder";
     const dueTxt = task.due_time ? task.due_time : (task.due_date ? task.due_date : "Today");
     if (noteDue) noteDue.textContent = `Due: ${dueTxt}`;
@@ -295,7 +371,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Reset flight wrapper transforms and styles
     if (flightWrapper) {
-      flightWrapper.classList.remove("is-flying-reverse", "is-landed");
+      flightWrapper.classList.remove("is-idle-perch", "is-flying-reverse", "is-landed");
       flightWrapper.style.transform = "";
       flightWrapper.style.left = "";
       flightWrapper.style.top = "";
@@ -324,74 +400,58 @@ document.addEventListener("DOMContentLoaded", () => {
             flightWrapper.classList.remove("is-flying");
             flightWrapper.classList.add("is-landed");
           }
-        }, 4400);
+        }, 3800);
       }
     }
   }
 
-  // Smooth reverse flight departure when task is completed or snoozed
+  // Smooth reverse flight departure when task is completed or snoozed: flies back to top-right perch
   function flyAwayReverse(callback) {
     if (isFlyingReverse) return;
     isFlyingReverse = true;
     stopAlarmAudioAndSpeech();
     if (flightTimer) clearTimeout(flightTimer);
 
+    if (noteEl) noteEl.style.display = "none";
     if (actionPopup) actionPopup.style.display = "none";
     if (snoozeMenu) snoozeMenu.style.display = "none";
 
     if (flightWrapper) {
-      // Capture current position
       const rect = flightWrapper.getBoundingClientRect();
-      flightWrapper.classList.remove("is-landed", "is-flying");
+      flightWrapper.classList.remove("is-landed", "is-flying", "is-idle-perch");
       flightWrapper.style.animation = "none";
       flightWrapper.style.left = `${rect.left}px`;
       flightWrapper.style.top = `${rect.top}px`;
       flightWrapper.style.transform = "none";
+      flightWrapper.style.opacity = "1";
 
-      // Trigger reverse flight
       flightWrapper.classList.add("is-flying-reverse");
 
-      // Give browser a frame to commit class, then smoothly transition off-screen
+      const targetX = Math.max(16, window.innerWidth - 154);
+      const targetY = 46;
+      const dx = targetX - rect.left;
+      const dy = targetY - rect.top;
+
       requestAnimationFrame(() => {
-        flightWrapper.style.transition = "transform 1.6s cubic-bezier(0.25, 1, 0.4, 1), opacity 0.5s ease 1.1s";
-        flightWrapper.style.transform = "translate3d(-360px, -220px, 0) scale(0.65) rotate(-14deg)";
-        flightWrapper.style.opacity = "0";
+        flightWrapper.style.transition = "transform 1.35s cubic-bezier(0.25, 1, 0.4, 1)";
+        flightWrapper.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(0.56)`;
       });
     }
 
     setTimeout(() => {
-      hideBird();
+      enterIdlePerch();
       if (callback) callback();
       // Notify main process so the next task in the sorted queue can arrive
       if (window.electronAPI && window.electronAPI.birdDeparted) {
         window.electronAPI.birdDeparted();
       }
-    }, 1650);
+    }, 1400);
   }
 
-  // Hide bird and return full desktop click-through
+  // Dismiss active reminder / popups and stay quietly perched in top-right corner
   function hideBird() {
-    stopAlarmAudioAndSpeech();
-    if (flightTimer) clearTimeout(flightTimer);
-    if (flightWrapper) {
-      flightWrapper.classList.remove("is-flying", "is-landed", "is-flying-reverse");
-      flightWrapper.style.display = "none";
-      flightWrapper.style.transform = "";
-      flightWrapper.style.left = "";
-      flightWrapper.style.top = "";
-      flightWrapper.style.opacity = "1";
-      flightWrapper.style.transition = "";
-      flightWrapper.style.animation = "";
-    }
-    if (actionPopup) actionPopup.style.display = "none";
-    if (snoozeMenu) snoozeMenu.style.display = "none";
-    currentTask = null;
-    currentReminderId = null;
-    isDraggingBird = false;
-    hasDraggedBird = false;
-    isFlyingReverse = false;
-    isMouseOverInteractive = false;
-    updateMouseIgnore();
+    closeQuickChat();
+    enterIdlePerch();
   }
 
   // ========================================================
@@ -417,15 +477,25 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
 
-    // Tap / click bird to toggle popup options (only if not dragged)
+    // Tap / click bird: Reminder options if reminder active, or Quick-Text mini chat when perched idle
     birdActor.addEventListener("click", (e) => {
       e.stopPropagation();
       if (hasDraggedBird) {
         hasDraggedBird = false;
         return;
       }
-      if (!actionPopup) return;
 
+      if (!currentTask) {
+        const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+        if (isQcOpen) {
+          closeQuickChat();
+        } else {
+          openQuickChat();
+        }
+        return;
+      }
+
+      if (!actionPopup) return;
       const isVisible = actionPopup.style.display === "block";
       if (!isVisible) {
         const rect = flightWrapper.getBoundingClientRect();
@@ -440,6 +510,86 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function appendQuickMsg(text, roleClass) {
+    if (!qcMessages) return null;
+    const div = document.createElement("div");
+    div.className = `qc-msg ${roleClass}`;
+    div.textContent = text;
+    qcMessages.appendChild(div);
+    qcMessages.scrollTop = qcMessages.scrollHeight;
+    return div;
+  }
+
+  async function submitQuickChat() {
+    if (!qcInput || !qcSendBtn) return;
+    const msg = qcInput.value.trim();
+    if (!msg) return;
+    qcInput.value = "";
+    appendQuickMsg(msg, "qc-user");
+    qcSendBtn.disabled = true;
+    const thinkingEl = appendQuickMsg("Thinking...", "qc-ai");
+
+    try {
+      if (!window.electronAPI || typeof window.electronAPI.sendQuickChat !== "function") {
+        if (thinkingEl) thinkingEl.textContent = "Quick chat bridge unavailable.";
+        return;
+      }
+      const res = await window.electronAPI.sendQuickChat(msg);
+      if (res && res.authRequired) {
+        if (thinkingEl) thinkingEl.textContent = "Please log in inside the SINBHA app first (click 'App ↗' above).";
+      } else if (res && res.ok && res.data) {
+        const d = res.data;
+        let replyText = d.reply || (d.proposal ? `Please confirm: ${JSON.stringify(d.proposal.args || {})} (reply "yes, proceed")` : "Done!");
+        if (d.action_receipt && d.action_receipt.evidence) {
+          replyText += `\n\n✓ ${d.action_receipt.evidence}`;
+        }
+        if (thinkingEl) thinkingEl.textContent = replyText;
+      } else {
+        if (thinkingEl) thinkingEl.textContent = (res && res.error) ? `Error: ${res.error}` : "Could not reach SINBHA server.";
+      }
+    } catch (err) {
+      if (thinkingEl) thinkingEl.textContent = `Error: ${err.message || err}`;
+    } finally {
+      qcSendBtn.disabled = false;
+      if (qcMessages) qcMessages.scrollTop = qcMessages.scrollHeight;
+      if (qcInput) qcInput.focus();
+    }
+  }
+
+  if (qcSendBtn) {
+    qcSendBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      submitQuickChat();
+    });
+  }
+
+  if (qcInput) {
+    qcInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        submitQuickChat();
+      }
+    });
+  }
+
+  if (qcCloseBtn) {
+    qcCloseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeQuickChat();
+    });
+  }
+
+  if (qcOpenAppBtn) {
+    qcOpenAppBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeQuickChat();
+      if (window.electronAPI && window.electronAPI.openChatWindow) {
+        window.electronAPI.openChatWindow();
+      }
+    });
+  }
+
   window.addEventListener("mousemove", (e) => {
     if (!isDraggingBird || !flightWrapper) return;
 
@@ -450,12 +600,14 @@ document.addEventListener("DOMContentLoaded", () => {
       hasDraggedBird = true;
 
       // Cancel resting animation while actively dragging
-      flightWrapper.classList.remove("is-flying", "is-landed");
+      flightWrapper.classList.remove("is-flying", "is-landed", "is-idle-perch");
       flightWrapper.style.animation = "none";
       flightWrapper.style.transition = "none";
 
-      const clampedX = Math.max(-40, Math.min(window.innerWidth - 220, birdStartX + dx));
-      const clampedY = Math.max(-20, Math.min(window.innerHeight - 240, birdStartY + dy));
+      const birdW = currentTask ? 250 : 136;
+      const birdH = currentTask ? 290 : 196;
+      const clampedX = Math.max(-20, Math.min(window.innerWidth - birdW + 10, birdStartX + dx));
+      const clampedY = Math.max(0, Math.min(window.innerHeight - birdH + 10, birdStartY + dy));
 
       flightWrapper.style.left = `${clampedX}px`;
       flightWrapper.style.top = `${clampedY}px`;
@@ -572,6 +724,19 @@ document.addEventListener("DOMContentLoaded", () => {
       flyAwayReverse();
     });
   }
+
+  // Click outside quick-chat returns focus & click-through cleanly to Windows
+  document.addEventListener("mousedown", (e) => {
+    if (
+      quickChatPopup &&
+      quickChatPopup.style.display === "flex" &&
+      !quickChatPopup.contains(e.target) &&
+      birdActor &&
+      !birdActor.contains(e.target)
+    ) {
+      closeQuickChat();
+    }
+  });
 
   // Escape key dismisses bird popup immediately or halts active screen agent
   window.addEventListener("keydown", (e) => {

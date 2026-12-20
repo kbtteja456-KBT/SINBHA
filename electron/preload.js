@@ -1,10 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  // Mouse click-through control
+  // Mouse click-through & quick-chat focus control
   setIgnoreMouseEvents: (ignore, options) => {
     ipcRenderer.send('set-ignore-mouse-events', ignore, options);
   },
+  setOverlayFocusable: (focusable) => ipcRenderer.invoke('set-overlay-focusable', focusable),
+  sendQuickChat: (message) => ipcRenderer.invoke('send-quick-chat', message),
 
   // Bird reminder events
   onShowBird: (callback) => {

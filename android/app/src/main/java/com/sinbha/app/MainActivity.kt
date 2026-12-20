@@ -25,6 +25,7 @@ class MainActivity : BridgeActivity() {
 
         try {
             SinbhaCompanionService.start(this)
+            OverlayBirdService.startIdle(this)
         } catch (e: Exception) {}
 
         // Security Requirement 6: Disable WebView remote debugging in production release builds
@@ -102,6 +103,13 @@ class MainActivity : BridgeActivity() {
         }
 
         handleTaskIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        try {
+            OverlayBirdService.startIdle(this)
+        } catch (_: Exception) {}
     }
 
     override fun onNewIntent(intent: Intent) {

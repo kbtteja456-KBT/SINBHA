@@ -11,22 +11,29 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.ImageDecoder
 import android.graphics.PixelFormat
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.InputType
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
@@ -34,6 +41,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.TimeZone
+import kotlin.math.hypot
 
 /**
  * Native Overlay Bird Foreground Service.
@@ -53,11 +62,18 @@ class OverlayBirdService : Service() {
     private var rootView: FrameLayout? = null
     private var birdImageView: ImageView? = null
     private var cardLayout: LinearLayout? = null
+    private var quickChatLayout: LinearLayout? = null
+    private var qcMessagesContainer: LinearLayout? = null
+    private var qcScrollView: ScrollView? = null
+    private var qcInputEditText: EditText? = null
+    private var qcSendButton: TextView? = null
     private var windowParams: WindowManager.LayoutParams? = null
 
     private var flightAnimator: ValueAnimator? = null
     private var flapHandler: Handler? = null
     private var flapIndex = 0
+    private var isQuickChatOpen = false
+    private var isReminderActive = false
 
     private val flapSprites = arrayOf(
         R.drawable.bird_wings_up,
@@ -72,7 +88,9 @@ class OverlayBirdService : Service() {
 
     companion object {
         const val ACTION_SHOW_BIRD = "com.sinbha.app.ACTION_SHOW_BIRD"
+        const val ACTION_SHOW_IDLE_BIRD = "com.sinbha.app.ACTION_SHOW_IDLE_BIRD"
         const val ACTION_DISMISS_BIRD = "com.sinbha.app.ACTION_DISMISS_BIRD"
+        const val ACTION_STOP_OVERLAY = "com.sinbha.app.ACTION_STOP_OVERLAY"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_TASK_TITLE = "extra_task_title"
         const val EXTRA_DUE_TEXT = "extra_due_text"
@@ -92,6 +110,25 @@ class OverlayBirdService : Service() {
                 context.startService(intent)
             }
         }
+
+        fun startIdle(context: Context) {
+            val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Settings.canDrawOverlays(context)
+            } else {
+                true
+            }
+            if (!canOverlay) return
+            try {
+                val intent = Intent(context, OverlayBirdService::class.java).apply {
+                    action = ACTION_SHOW_IDLE_BIRD
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -106,25 +143,37 @@ class OverlayBirdService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) return START_NOT_STICKY
+        if (!canDrawOverlays()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
-        when (intent.action) {
+        when (intent?.action) {
+            ACTION_STOP_OVERLAY -> {
+                removeOverlayView()
+                stopSelf()
+                return START_NOT_STICKY
+            }
             ACTION_DISMISS_BIRD -> {
-                dismissBirdGracefully()
+                if (isReminderActive) {
+                    dismissBirdGracefully()
+                } else {
+                    showIdlePerchedBird()
+                }
             }
             ACTION_SHOW_BIRD -> {
                 currentTaskId = intent.getIntExtra(EXTRA_TASK_ID, -1)
                 currentTaskTitle = intent.getStringExtra(EXTRA_TASK_TITLE) ?: "Reminder"
                 currentDueText = intent.getStringExtra(EXTRA_DUE_TEXT) ?: "Due now 🌸"
-
-                if (canDrawOverlays()) {
-                    showOverlayBird()
-                } else {
-                    stopSelf()
+                showOverlayBird()
+            }
+            ACTION_SHOW_IDLE_BIRD, null -> {
+                if (!isReminderActive && rootView == null) {
+                    showIdlePerchedBird()
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun canDrawOverlays(): Boolean {
@@ -149,19 +198,328 @@ class OverlayBirdService : Service() {
         }
     }
 
-    private fun showOverlayBird() {
-        removeOverlayView()
-
+    private fun getScreenDimensions(): Pair<Int, Int> {
         val displayMetrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getMetrics(displayMetrics)
-        val screenWidth = displayMetrics.widthPixels
-        val screenHeight = displayMetrics.heightPixels
+        return Pair(displayMetrics.widthPixels, displayMetrics.heightPixels)
+    }
+
+    private fun showIdlePerchedBird() {
+        removeOverlayView()
+        isReminderActive = false
+        isQuickChatOpen = false
+        currentTaskId = -1
+
+        val (screenWidth, _) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+        val birdWidth = (60 * density).toInt()
+        val birdHeight = (86 * density).toInt()
+        val perchX = (screenWidth - birdWidth - (10 * density).toInt()).coerceAtLeast(16)
+        val perchY = (64 * density).toInt()
 
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
+            @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+
+        windowParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = perchX
+            y = perchY
+        }
+
+        val container = FrameLayout(this)
+
+        val birdIv = ImageView(this).apply {
+            id = View.generateViewId()
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageResource(R.drawable.bird_landed)
+            layoutParams = FrameLayout.LayoutParams(birdWidth, birdHeight).apply {
+                gravity = Gravity.TOP or Gravity.END
+            }
+        }
+        birdImageView = birdIv
+
+        val qcCard = buildQuickChatCard(density)
+        quickChatLayout = qcCard
+
+        container.addView(qcCard)
+        container.addView(birdIv)
+        rootView = container
+
+        try {
+            windowManager.addView(container, windowParams)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            stopSelf()
+            return
+        }
+
+        setupDragListener(birdIv) {
+            toggleQuickChat()
+        }
+    }
+
+    private fun buildQuickChatCard(density: Float): LinearLayout {
+        val cardWidth = (292 * density).toInt()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 18 * density
+                setColor(Color.WHITE)
+                setStroke((1.5 * density).toInt(), Color.parseColor("#FBCFE8"))
+            }
+            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
+            elevation = 18 * density
+            layoutParams = FrameLayout.LayoutParams(
+                cardWidth,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (90 * density).toInt()
+            }
+        }
+
+        // Header
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (6 * density).toInt())
+        }
+        val titleTv = TextView(this).apply {
+            text = "🦜 SINBHA Quick Text"
+            textSize = 13f
+            setTextColor(Color.parseColor("#BE185D"))
+            paint.isFakeBoldText = true
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val appBtn = createActionButton("App ↗", "#FDF2F8") {
+            closeQuickChat()
+            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            if (launchIntent != null) startActivity(launchIntent)
+        }.apply {
+            setTextColor(Color.parseColor("#BE185D"))
+        }
+        val closeBtn = createActionButton("✕", "#64748B") {
+            closeQuickChat()
+        }
+        header.addView(titleTv)
+        header.addView(appBtn)
+        header.addView(closeBtn)
+        card.addView(header)
+
+        // Messages ScrollView
+        val msgBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        qcMessagesContainer = msgBox
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (170 * density).toInt()
+            )
+            addView(msgBox)
+        }
+        qcScrollView = scroll
+        card.addView(scroll)
+
+        appendQuickChatMessage("Hey! Text me directly from here anytime — reminders, phone or laptop actions 🐘", isUser = false)
+
+        // Input Row
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (8 * density).toInt(), 0, 0)
+        }
+        val inputEt = EditText(this).apply {
+            hint = "Text SINBHA..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#0F172A"))
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            maxLines = 2
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12 * density
+                setColor(Color.parseColor("#FFF5F8"))
+                setStroke((1 * density).toInt(), Color.parseColor("#F9A8D4"))
+            }
+            setPadding((10 * density).toInt(), (7 * density).toInt(), (10 * density).toInt(), (7 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * density).toInt()
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendQuickChatInput()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        qcInputEditText = inputEt
+
+        val sendBtn = TextView(this).apply {
+            text = "Send"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            paint.isFakeBoldText = true
+            setPadding((12 * density).toInt(), (8 * density).toInt(), (12 * density).toInt(), (8 * density).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12 * density
+                setColor(Color.parseColor("#EC4899"))
+            }
+            setOnClickListener {
+                sendQuickChatInput()
+            }
+        }
+        qcSendButton = sendBtn
+
+        inputRow.addView(inputEt)
+        inputRow.addView(sendBtn)
+        card.addView(inputRow)
+        return card
+    }
+
+    private fun appendQuickChatMessage(text: String, isUser: Boolean): TextView {
+        val density = resources.displayMetrics.density
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(if (isUser) Color.WHITE else Color.parseColor("#1E293B"))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12 * density
+                setColor(if (isUser) Color.parseColor("#EC4899") else Color.parseColor("#FDF2F8"))
+            }
+            setPadding((10 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (6 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = if (isUser) Gravity.END else Gravity.START
+                bottomMargin = (6 * density).toInt()
+            }
+        }
+        qcMessagesContainer?.addView(tv)
+        qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
+        return tv
+    }
+
+    private fun toggleQuickChat() {
+        if (isQuickChatOpen) {
+            closeQuickChat()
+        } else {
+            openQuickChat()
+        }
+    }
+
+    private fun openQuickChat() {
+        val params = windowParams ?: return
+        val card = quickChatLayout ?: return
+        val (screenWidth, _) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+
+        isQuickChatOpen = true
+        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        params.x = (screenWidth - (304 * density).toInt()).coerceAtLeast(12)
+        card.visibility = View.VISIBLE
+        try {
+            rootView?.let { windowManager.updateViewLayout(it, params) }
+        } catch (_: Exception) {}
+
+        qcInputEditText?.postDelayed({
+            qcInputEditText?.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(qcInputEditText, InputMethodManager.SHOW_IMPLICIT)
+        }, 120)
+    }
+
+    private fun closeQuickChat() {
+        if (!isQuickChatOpen) return
+        isQuickChatOpen = false
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        qcInputEditText?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
+        quickChatLayout?.visibility = View.GONE
+
+        val params = windowParams ?: return
+        val (screenWidth, _) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        params.x = (screenWidth - (70 * density).toInt()).coerceAtLeast(16)
+        try {
+            rootView?.let { windowManager.updateViewLayout(it, params) }
+        } catch (_: Exception) {}
+    }
+
+    private fun sendQuickChatInput() {
+        val et = qcInputEditText ?: return
+        val msg = et.text?.toString()?.trim() ?: ""
+        if (msg.isEmpty()) return
+        et.setText("")
+        appendQuickChatMessage(msg, isUser = true)
+        qcSendButton?.isEnabled = false
+        val pendingTv = appendQuickChatMessage("Thinking...", isUser = false)
+
+        val tz = TimeZone.getDefault()
+        val tzOffsetMins = -(tz.getOffset(System.currentTimeMillis()) / 60000)
+        val tzName = tz.id ?: "UTC"
+
+        serviceScope.launch {
+            val res = apiClient.sendChat(msg, tzOffsetMins, tzName)
+            qcSendButton?.isEnabled = true
+            when {
+                res == null -> pendingTv.text = "Could not connect to SINBHA."
+                res.optBoolean("auth_required", false) ->
+                    pendingTv.text = "Please log in inside SINBHA first (tap App ↗)."
+                res.has("reply") || res.has("proposal") -> {
+                    val reply = res.optString("reply", "").ifBlank {
+                        val prop = res.optJSONObject("proposal")
+                        if (prop != null) "Confirm ${prop.optString("tool", "action")}? Reply \"yes, proceed\"."
+                        else "Done!"
+                    }
+                    val receipt = res.optJSONObject("action_receipt")?.optString("evidence", "") ?: ""
+                    pendingTv.text = if (receipt.isNotBlank()) "$reply\n\n✓ $receipt" else reply
+                }
+                else -> pendingTv.text = "Error: ${res.optString("error", "Request failed")}"
+            }
+            qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
+        }
+    }
+
+    private fun showOverlayBird() {
+        removeOverlayView()
+        isReminderActive = true
+        isQuickChatOpen = false
+
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+
+        val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val perchStartX = (screenWidth - (86 * density).toInt()).coerceAtLeast(24)
+        val perchStartY = (64 * density).toInt()
 
         // Tightly bounds view to prevent blocking clicks anywhere else
         windowParams = WindowManager.LayoutParams(
@@ -176,18 +534,18 @@ class OverlayBirdService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = -150
-            y = (screenHeight * 0.25).toInt()
+            x = perchStartX
+            y = perchStartY
         }
 
         val container = FrameLayout(this)
-        val density = resources.displayMetrics.density
 
         // Bird Sprite View
         val birdIv = ImageView(this).apply {
             id = View.generateViewId()
-            setImageResource(R.drawable.bird_wings_up)
-            layoutParams = FrameLayout.LayoutParams((72 * density).toInt(), (72 * density).toInt()).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageResource(R.drawable.bird_landed)
+            layoutParams = FrameLayout.LayoutParams((78 * density).toInt(), (110 * density).toInt()).apply {
                 gravity = Gravity.TOP or Gravity.START
             }
         }
@@ -212,7 +570,7 @@ class OverlayBirdService : Service() {
                 (245 * density).toInt(),
                 FrameLayout.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = (74 * density).toInt()
+                topMargin = (108 * density).toInt()
             }
         }
         cardLayout = card
@@ -452,11 +810,12 @@ class OverlayBirdService : Service() {
         }
     }
 
-    private fun setupDragListener(view: View) {
+    private fun setupDragListener(view: View, onTap: (() -> Unit)? = null) {
         var initialX = 0
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
+        var hasDragged = false
 
         view.setOnTouchListener { _, event ->
             val params = windowParams ?: return@setOnTouchListener false
@@ -466,14 +825,26 @@ class OverlayBirdService : Service() {
                     initialY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
+                    hasDragged = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - touchX).toInt()
-                    params.y = initialY + (event.rawY - touchY).toInt()
-                    try {
-                        rootView?.let { windowManager.updateViewLayout(it, params) }
-                    } catch (e: Exception) {}
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (hypot(dx.toDouble(), dy.toDouble()) > 12.0) {
+                        hasDragged = true
+                        params.x = initialX + dx.toInt()
+                        params.y = initialY + dy.toInt()
+                        try {
+                            rootView?.let { windowManager.updateViewLayout(it, params) }
+                        } catch (_: Exception) {}
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!hasDragged) {
+                        onTap?.invoke()
+                    }
                     true
                 }
                 else -> false
@@ -482,6 +853,18 @@ class OverlayBirdService : Service() {
     }
 
     private fun startFlappingAnimation() {
+        stopFlappingAnimation()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val src = ImageDecoder.createSource(resources, R.drawable.bird_fly_alpha)
+                val drawable = ImageDecoder.decodeDrawable(src)
+                if (drawable is AnimatedImageDrawable) {
+                    birdImageView?.setImageDrawable(drawable)
+                    drawable.start()
+                    return
+                }
+            } catch (_: Throwable) {}
+        }
         flapHandler = Handler(Looper.getMainLooper())
         val flapRunnable = object : Runnable {
             override fun run() {
@@ -498,22 +881,28 @@ class OverlayBirdService : Service() {
     private fun stopFlappingAnimation() {
         flapHandler?.removeCallbacksAndMessages(null)
         flapHandler = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val d = birdImageView?.drawable
+            if (d is AnimatedImageDrawable) {
+                try { d.stop() } catch (_: Exception) {}
+            }
+        }
     }
 
     private fun startCurvedFlightAnimation(screenWidth: Int, screenHeight: Int, density: Float) {
-        val startX = -120f
-        val startY = (screenHeight * 0.40).toFloat()
-        val targetX = (screenWidth - (250 * density)).coerceAtLeast(30f)
-        val targetY = (screenHeight * 0.22).toFloat()
-        val controlY = (screenHeight * 0.12).toFloat()
+        val startX = (screenWidth - (86 * density)).coerceAtLeast(24f)
+        val startY = (64 * density)
+        val targetX = (screenWidth - (255 * density)).coerceAtLeast(20f)
+        val targetY = (screenHeight * 0.20).toFloat()
+        val controlX = (screenWidth * 0.22).toFloat()
+        val controlY = (screenHeight * 0.14).toFloat()
 
         flightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2400
+            duration = 2100
             interpolator = DecelerateInterpolator()
             addUpdateListener { animator ->
                 val t = animator.animatedValue as Float
-                // Quadratic Bezier Curve for smooth curved swoop
-                val currentX = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * (screenWidth * 0.4f) + t * t * targetX
+                val currentX = (1 - t) * (1 - t) * startX + 2 * (1 - t) * t * controlX + t * t * targetX
                 val currentY = (1 - t) * (1 - t) * startY + 2 * (1 - t) * t * controlY + t * t * targetY
 
                 windowParams?.let { params ->
@@ -521,14 +910,13 @@ class OverlayBirdService : Service() {
                     params.y = currentY.toInt()
                     try {
                         rootView?.let { windowManager.updateViewLayout(it, params) }
-                    } catch (e: Exception) {}
+                    } catch (_: Exception) {}
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     stopFlappingAnimation()
                     birdImageView?.setImageResource(R.drawable.bird_landed)
-                    // Reveal reminder card
                     cardLayout?.let { card ->
                         card.visibility = View.VISIBLE
                         card.animate().alpha(1f).setDuration(300).start()
@@ -590,33 +978,37 @@ class OverlayBirdService : Service() {
     }
 
     private fun dismissBirdGracefully() {
-        cardLayout?.animate()?.alpha(0f)?.setDuration(200)?.start()
+        cardLayout?.animate()?.alpha(0f)?.setDuration(180)?.start()
         startFlappingAnimation()
 
         val params = windowParams
         val currentX = params?.x?.toFloat() ?: 0f
         val currentY = params?.y?.toFloat() ?: 0f
 
-        val displayMetrics = resources.displayMetrics
-        val exitTargetX = (displayMetrics.widthPixels + 150).toFloat()
+        val (screenWidth, _) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+        val perchX = (screenWidth - (70 * density)).coerceAtLeast(16f)
+        val perchY = 64 * density
+        val controlX = (currentX - 110 * density).coerceAtLeast(24f)
+        val controlY = ((currentY + perchY) * 0.5f - 60 * density).coerceAtLeast(20f)
 
         flightAnimator?.cancel()
         flightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1000
+            duration = 1150
+            interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
                 params?.let { p ->
-                    p.x = (currentX + t * (exitTargetX - currentX)).toInt()
-                    p.y = (currentY - t * 150).toInt()
+                    p.x = ((1 - t) * (1 - t) * currentX + 2 * (1 - t) * t * controlX + t * t * perchX).toInt()
+                    p.y = ((1 - t) * (1 - t) * currentY + 2 * (1 - t) * t * controlY + t * t * perchY).toInt()
                     try {
                         rootView?.let { windowManager.updateViewLayout(it, p) }
-                    } catch (e: Exception) {}
+                    } catch (_: Exception) {}
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    removeOverlayView()
-                    stopSelf()
+                    showIdlePerchedBird()
                 }
             })
             start()
@@ -629,9 +1021,16 @@ class OverlayBirdService : Service() {
         if (rootView != null) {
             try {
                 windowManager.removeView(rootView)
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
             rootView = null
         }
+        birdImageView = null
+        cardLayout = null
+        quickChatLayout = null
+        qcMessagesContainer = null
+        qcScrollView = null
+        qcInputEditText = null
+        qcSendButton = null
     }
 
     private fun createNotificationChannel() {
@@ -649,21 +1048,21 @@ class OverlayBirdService : Service() {
     }
 
     private fun buildForegroundNotification(): Notification {
-        val dismissIntent = Intent(this, OverlayBirdService::class.java).apply {
-            action = ACTION_DISMISS_BIRD
+        val stopIntent = Intent(this, OverlayBirdService::class.java).apply {
+            action = ACTION_STOP_OVERLAY
         }
-        val pDismiss = PendingIntent.getService(
+        val pStop = PendingIntent.getService(
             this,
             0,
-            dismissIntent,
+            stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setContentTitle("SINBHA Companion Active")
-            .setContentText("Tap to dismiss companion bird")
+            .setContentText("Quetzal perched in top-right corner — tap to hide")
             .setSmallIcon(R.drawable.ic_sinbha)
-            .setContentIntent(pDismiss)
+            .setContentIntent(pStop)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()

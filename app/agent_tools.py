@@ -1766,14 +1766,15 @@ async def handle_screen_task(user_id: int, args: dict, ctx: dict) -> dict:
     if m_url and len(clean_goal.split()) <= 4:
         return await handle_open_url(user_id, {"url": m_url.group(0), "target_device": "laptop"}, ctx)
 
-    # 2. Run Vision-Action Loop via screen_agent
+    # 2. Run Vision-Action or Relay UI-Action Loop via screen_agent
     from app.screen_agent import run_screen_task_loop
     res = await run_screen_task_loop(
         user_id=user_id,
         goal=goal,
         max_steps=25,
         time_limit_seconds=180.0,
-        relay_manager=relay
+        relay_manager=relay,
+        already_confirmed=bool(ctx.get("already_confirmed")),
     )
     return res
 

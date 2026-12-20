@@ -278,3 +278,19 @@ test('Process Verification (C2.8 Item 4): checkProcessRunning and verifyProcessA
   assert.ok(verifyFake.error.includes('did not appear within'));
 });
 
+test('Desktop Screen Action: Validates coordinates and refuses unsafe typing / unknown actions', async () => {
+  const { safeDesktopScreenAction } = require('../electron/command_security');
+
+  const badCoord = await safeDesktopScreenAction({ action: 'click_point', x: -50, y: 100 });
+  assert.strictEqual(badCoord.success, false);
+  assert.match(badCoord.error, /Invalid screen coordinates/i);
+
+  const badSecret = await safeDesktopScreenAction({ action: 'type_text', text: 'password: MySecret123' });
+  assert.strictEqual(badSecret.success, false);
+
+  const unknownAct = await safeDesktopScreenAction({ action: 'rm_rf_root' });
+  assert.strictEqual(unknownAct.success, false);
+  assert.match(unknownAct.error, /Unsupported desktop_screen_action/i);
+});
+
+

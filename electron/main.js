@@ -13,6 +13,7 @@ const {
   safeLaunchDesktopApp,
   safeOpenSettings,
   safeTypeInput,
+  safeDesktopScreenAction,
   safeLockWorkstation,
   safeGetDesktopBattery,
   findInstalledApp,
@@ -43,15 +44,20 @@ try {
   console.log('electron-updater not loaded in dev mode');
 }
 
-// Helper to get active session cookie for authenticated background requests
-async function getSessionCookieHeader() {
+// Helper to get active session token value / cookie header for authenticated background requests
+async function getSessionTokenValue() {
   try {
     const cookies = await session.defaultSession.cookies.get({ url: config.BACKEND_URL, name: 'sinbha_session' });
     if (cookies && cookies.length > 0) {
-      return `sinbha_session=${cookies[0].value}`;
+      return cookies[0].value || null;
     }
   } catch (e) {}
   return null;
+}
+
+async function getSessionCookieHeader() {
+  const val = await getSessionTokenValue();
+  return val ? `sinbha_session=${val}` : null;
 }
 
 // ----------------- Window Management -----------------
@@ -104,10 +110,11 @@ function createMainWindow() {
   }, 2000);
   connectBackend();
 
-  // Requirement 1: Reset notification flag as soon as the user logs in again
-  session.defaultSession.cookies.on('changed', (_event, cookie, cause, removed) => {
+  // Requirement 1: Reset notification flag & connect WS as soon as user logs in again
+  session.defaultSession.cookies.on('changed', (_event, cookie, _cause, removed) => {
     if (cookie.name === 'sinbha_session' && !removed) {
       authNotificationShown = false;
+      connectDesktopWebSocket();
     }
   });
 
@@ -387,6 +394,21 @@ function recordCommandTrace(cmdId, type, handler, resultOrError, timeReceived, t
 }
 
 let lastDesktopHeartbeatTime = 0;
+let desktopWs = null;
+let desktopWsPingTimer = null;
+let desktopWsReconnectTimer = null;
+const processedCommandIds = new Set();
+
+function markCommandProcessed(cmdId) {
+  if (!cmdId) return false;
+  if (processedCommandIds.has(cmdId)) return true;
+  processedCommandIds.add(cmdId);
+  if (processedCommandIds.size > 200) {
+    const first = processedCommandIds.values().next().value;
+    processedCommandIds.delete(first);
+  }
+  return false;
+}
 
 async function sendDesktopHeartbeat(cookieHeader) {
   try {
@@ -409,10 +431,250 @@ async function sendDesktopHeartbeat(cookieHeader) {
         battery: battery ? battery.percentage : 100,
         is_charging: battery ? battery.isPlugged : true,
         installed_apps: installed,
-        supported_tools: ['open_app', 'open_url', 'open_settings', 'find_installed_app', 'type_text', 'press_keys', 'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status']
+        supported_tools: [
+          'open_app', 'open_url', 'open_settings', 'find_installed_app',
+          'type_text', 'press_keys', 'desktop_screen_action', 'screen_task',
+          'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status'
+        ]
       })
     }).catch(() => {});
   } catch (e) {}
+}
+
+async function executeDesktopCommandPacket(cmd, devId, cookieHeader) {
+  if (!cmd || typeof cmd !== 'object') return;
+  const type = cmd.command_type || cmd.type;
+  const payload = cmd.payload || {};
+  const cmdId = cmd.id || cmd.command_id;
+  if (cmdId && markCommandProcessed(cmdId)) return;
+
+  const timeReceived = new Date().toISOString();
+  let handlerName = 'electron:unknown';
+
+  if (cmdId) {
+    if (desktopWs && desktopWs.readyState === 1) {
+      try {
+        desktopWs.send(JSON.stringify({ type: 'command_status', command_id: cmdId, status: 'started', timestamp: timeReceived }));
+      } catch (_) {}
+    } else if (cookieHeader) {
+      fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ command_id: cmdId, device_id: devId, status: 'started', client_timestamp: timeReceived })
+      }).catch(() => {});
+    }
+  }
+
+  let outcome = { success: false };
+  if (type === 'open_app') {
+    handlerName = 'electron:safeLaunchDesktopApp';
+    outcome = await safeLaunchDesktopApp(payload);
+  } else if (type === 'open_settings') {
+    handlerName = 'electron:safeOpenSettings';
+    outcome = await safeOpenSettings(payload.page || payload.target || payload.app || 'settings');
+  } else if (type === 'open_url') {
+    handlerName = 'electron:openUrlWithBrowser';
+    outcome = await openUrlWithBrowser(payload.url || '', payload.browser || 'default');
+  } else if (type === 'type_input' || type === 'type_text') {
+    handlerName = 'electron:safeTypeInput';
+    outcome = await safeTypeInput(payload);
+  } else if (type === 'press_keys') {
+    handlerName = 'electron:safePressKeys';
+    outcome = await safePressKeys(payload.keys || payload);
+  } else if (type === 'desktop_screen_action') {
+    handlerName = 'electron:safeDesktopScreenAction';
+    outcome = await safeDesktopScreenAction(payload);
+  } else if (type === 'find_installed_app') {
+    handlerName = 'electron:findInstalledApp';
+    const q = payload.query || payload.app || payload.name || '';
+    const matches = findInstalledApp(q);
+    outcome = { success: true, status: 'succeeded', query: q, matches };
+  } else if (type === 'send_note') {
+    handlerName = 'electron:sendNote';
+    const title = payload.title || 'Note from Paired Device';
+    const body = payload.text || payload.message || '';
+    if (Notification.isSupported()) {
+      new Notification({ title, body, icon: path.join(__dirname, 'icon.png') }).show();
+      outcome = { success: true, status: 'succeeded', delivered: true, method: 'windows_notification' };
+    } else {
+      outcome = { success: false, status: 'failed', error: 'notifications_unsupported' };
+    }
+  } else if (type === 'ring_phone') {
+    handlerName = 'electron:ringDesktopAlert';
+    if (Notification.isSupported()) {
+      const ringNotif = new Notification({
+        title: '🔔 Ringing Desktop Alert',
+        body: `Remote ring triggered by ${payload.sender_name || cmd.sender_name || 'Paired Companion'}.`,
+        icon: path.join(__dirname, 'icon.png'),
+        urgency: 'critical'
+      });
+      ringNotif.on('click', () => showMainWindow());
+      ringNotif.show();
+      outcome = { success: true, status: 'succeeded', status_detail: 'ringing', method: 'windows_notification' };
+    } else {
+      outcome = { success: false, status: 'failed', error: 'notifications_unsupported' };
+    }
+  } else if (type === 'emergency_stop') {
+    handlerName = 'electron:emergencyStop';
+    remindersPaused = true;
+    isBirdShowingOnOverlay = false;
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send('hide-bird');
+    }
+    updateTrayMenu();
+    outcome = { success: true, status: 'succeeded', emergency_stopped: true };
+  } else if (type === 'get_device_status') {
+    handlerName = 'electron:getDeviceStatus';
+    const bat = await safeGetDesktopBattery();
+    const installed = getInstalledApps();
+    outcome = {
+      success: true,
+      status: 'succeeded',
+      platform: 'windows',
+      hostname: os.hostname(),
+      app_version: app.getVersion(),
+      battery: bat ? bat.percentage : 100,
+      is_charging: bat ? bat.isPlugged : true,
+      installed_apps_count: Array.isArray(installed) ? installed.length : 0,
+      reminders_paused: remindersPaused,
+      dnd: doNotDisturb
+    };
+  } else if (type === 'lock_workstation') {
+    handlerName = 'electron:safeLockWorkstation';
+    outcome = await safeLockWorkstation();
+  } else {
+    handlerName = 'electron:unsupported';
+    outcome = { success: false, status: 'failed', error: `Unsupported command type: ${type}` };
+  }
+
+  const timeSent = new Date().toISOString();
+  const isNotInstalled = outcome && (outcome.status === 'not_installed' || outcome.app_not_found || outcome.error === 'not_installed');
+  const isSentNotVerified = outcome && outcome.status === 'sent_not_verified';
+  const st = outcome && outcome.success ? (outcome.status || 'succeeded') : (isNotInstalled ? 'not_installed' : (isSentNotVerified ? 'sent_not_verified' : 'failed'));
+  recordCommandTrace(cmdId, type, handlerName, outcome, timeReceived, timeSent);
+
+  if (cmdId) {
+    let ackedViaWs = false;
+    if (desktopWs && desktopWs.readyState === 1) {
+      try {
+        desktopWs.send(JSON.stringify({
+          type: 'command_status',
+          command_id: cmdId,
+          status: st,
+          result: outcome,
+          error: outcome && outcome.error ? outcome.error : undefined,
+          timestamp: timeSent
+        }));
+        ackedViaWs = true;
+      } catch (_) {}
+    }
+    if (!ackedViaWs && cookieHeader) {
+      await fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({
+          command_id: cmdId,
+          device_id: devId,
+          status: st,
+          result: outcome,
+          error: outcome && outcome.error ? outcome.error : undefined,
+          client_timestamp: timeSent
+        })
+      }).catch(() => {});
+
+      await fetch(`${config.BACKEND_URL}/api/devices/commands/${encodeURIComponent(cmdId)}/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ status: st, command_id: cmdId, device_id: devId, result: outcome, client_timestamp: timeSent })
+      }).catch(() => {});
+    }
+  }
+}
+
+async function connectDesktopWebSocket() {
+  if (typeof WebSocket !== 'function') return;
+  if (desktopWs && (desktopWs.readyState === 0 || desktopWs.readyState === 1)) return;
+  const tokenVal = await getSessionTokenValue();
+  if (!tokenVal) return;
+
+  const devId = getOrCreateDesktopDeviceId();
+  const wsBase = config.BACKEND_URL.replace(/^http/i, 'ws');
+  const wsUrl = `${wsBase}/api/ws/devices?device_id=${encodeURIComponent(devId)}&version=${encodeURIComponent(app.getVersion())}`;
+
+  try {
+    const ws = new WebSocket(wsUrl);
+    desktopWs = ws;
+
+    ws.onopen = async () => {
+      try {
+        ws.send(JSON.stringify({
+          type: 'auth',
+          token: tokenVal,
+          device_id: devId,
+          version: app.getVersion()
+        }));
+        const bat = await safeGetDesktopBattery();
+        ws.send(JSON.stringify({
+          type: 'device_status',
+          platform: 'windows',
+          version: app.getVersion(),
+          battery: bat ? bat.percentage : 100,
+          is_charging: bat ? bat.isPlugged : true,
+          supported_tools: [
+            'open_app', 'open_url', 'open_settings', 'find_installed_app',
+            'type_text', 'press_keys', 'desktop_screen_action', 'screen_task',
+            'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status'
+          ]
+        }));
+      } catch (_) {}
+
+      if (desktopWsPingTimer) clearInterval(desktopWsPingTimer);
+      desktopWsPingTimer = setInterval(() => {
+        if (desktopWs && desktopWs.readyState === 1) {
+          try { desktopWs.send(JSON.stringify({ type: 'ping', time: Date.now() })); } catch (_) {}
+        }
+      }, 20000);
+    };
+
+    ws.onmessage = async (event) => {
+      try {
+        const msg = JSON.parse(typeof event.data === 'string' ? event.data : event.data.toString());
+        if (!msg || typeof msg !== 'object') return;
+        const mType = msg.type;
+        if (mType === 'pong' || mType === 'ready' || mType === 'command_result') return;
+        if (mType === 'emergency_stop') {
+          remindersPaused = true;
+          isBirdShowingOnOverlay = false;
+          if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.webContents.send('hide-bird');
+          updateTrayMenu();
+          return;
+        }
+        if (mType === 'screen_agent_state' && overlayWindow && !overlayWindow.isDestroyed()) {
+          overlayWindow.webContents.send('screen-agent-state', msg);
+          return;
+        }
+        if (msg.id || msg.command_id || msg.command_type) {
+          const cookieHeader = await getSessionCookieHeader();
+          await executeDesktopCommandPacket(msg, devId, cookieHeader);
+        }
+      } catch (_) {}
+    };
+
+    ws.onclose = () => {
+      if (desktopWsPingTimer) { clearInterval(desktopWsPingTimer); desktopWsPingTimer = null; }
+      if (desktopWs === ws) desktopWs = null;
+      if (!isQuitting && !desktopWsReconnectTimer) {
+        desktopWsReconnectTimer = setTimeout(() => {
+          desktopWsReconnectTimer = null;
+          connectDesktopWebSocket();
+        }, 4000);
+      }
+    };
+
+    ws.onerror = () => {
+      try { ws.close(); } catch (_) {}
+    };
+  } catch (_) {}
 }
 
 // ----------------- Desktop Remote Command Poller Loop -----------------
@@ -420,6 +682,10 @@ async function checkPendingDesktopCommandsLoop() {
   try {
     const cookieHeader = await getSessionCookieHeader();
     if (!cookieHeader) return;
+
+    if (!desktopWs || desktopWs.readyState !== 1) {
+      connectDesktopWebSocket();
+    }
 
     // Periodically report heartbeat and presence with installed apps
     const now = Date.now();
@@ -444,126 +710,7 @@ async function checkPendingDesktopCommandsLoop() {
       const data = await res.json();
       if (data && Array.isArray(data.commands) && data.commands.length > 0) {
         for (const cmd of data.commands) {
-          const type = cmd.command_type || cmd.type;
-          const payload = cmd.payload || {};
-          const cmdId = cmd.id || cmd.command_id;
-          const timeReceived = new Date().toISOString();
-          let handlerName = 'electron:unknown';
-
-          if (cmdId) {
-            // Report started asynchronously so network RTT does not delay launching
-            fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
-              body: JSON.stringify({ command_id: cmdId, device_id: devId, status: 'started', client_timestamp: timeReceived })
-            }).catch(() => {});
-          }
-
-          let outcome = { success: false };
-          if (type === 'open_app') {
-            handlerName = 'electron:safeLaunchDesktopApp';
-            outcome = await safeLaunchDesktopApp(payload);
-          } else if (type === 'open_settings') {
-            handlerName = 'electron:safeOpenSettings';
-            outcome = await safeOpenSettings(payload.page || payload.target || payload.app || 'settings');
-          } else if (type === 'open_url') {
-            handlerName = 'electron:openUrlWithBrowser';
-            outcome = await openUrlWithBrowser(payload.url || '', payload.browser || 'default');
-          } else if (type === 'type_input' || type === 'type_text') {
-            handlerName = 'electron:safeTypeInput';
-            outcome = await safeTypeInput(payload);
-          } else if (type === 'press_keys') {
-            handlerName = 'electron:safePressKeys';
-            outcome = await safePressKeys(payload.keys || payload);
-          } else if (type === 'find_installed_app') {
-            handlerName = 'electron:findInstalledApp';
-            const q = payload.query || payload.app || payload.name || '';
-            const matches = findInstalledApp(q);
-            outcome = { success: true, status: 'succeeded', query: q, matches };
-          } else if (type === 'send_note') {
-            handlerName = 'electron:sendNote';
-            const title = payload.title || 'Note from Paired Device';
-            const body = payload.text || payload.message || '';
-            if (Notification.isSupported()) {
-              new Notification({ title, body, icon: path.join(__dirname, 'icon.png') }).show();
-              outcome = { success: true, status: 'succeeded', delivered: true, method: 'windows_notification' };
-            } else {
-              outcome = { success: false, status: 'failed', error: 'notifications_unsupported' };
-            }
-          } else if (type === 'ring_phone') {
-            handlerName = 'electron:ringDesktopAlert';
-            if (Notification.isSupported()) {
-              const ringNotif = new Notification({
-                title: '🔔 Ringing Desktop Alert',
-                body: `Remote ring triggered by ${payload.sender_name || cmd.sender_name || 'Paired Companion'}.`,
-                icon: path.join(__dirname, 'icon.png'),
-                urgency: 'critical'
-              });
-              ringNotif.on('click', () => showMainWindow());
-              ringNotif.show();
-              outcome = { success: true, status: 'succeeded', status_detail: 'ringing', method: 'windows_notification' };
-            } else {
-              outcome = { success: false, status: 'failed', error: 'notifications_unsupported' };
-            }
-          } else if (type === 'emergency_stop') {
-            handlerName = 'electron:emergencyStop';
-            remindersPaused = true;
-            isBirdShowingOnOverlay = false;
-            if (overlayWindow && !overlayWindow.isDestroyed()) {
-              overlayWindow.webContents.send('hide-bird');
-            }
-            updateTrayMenu();
-            outcome = { success: true, status: 'succeeded', emergency_stopped: true };
-          } else if (type === 'get_device_status') {
-            handlerName = 'electron:getDeviceStatus';
-            const bat = await safeGetDesktopBattery();
-            const installed = getInstalledApps();
-            outcome = {
-              success: true,
-              status: 'succeeded',
-              platform: 'windows',
-              hostname: os.hostname(),
-              app_version: app.getVersion(),
-              battery: bat ? bat.percentage : 100,
-              is_charging: bat ? bat.isPlugged : true,
-              installed_apps_count: Array.isArray(installed) ? installed.length : 0,
-              reminders_paused: remindersPaused,
-              dnd: doNotDisturb
-            };
-          } else if (type === 'lock_workstation') {
-            handlerName = 'electron:safeLockWorkstation';
-            outcome = await safeLockWorkstation();
-          } else {
-            handlerName = 'electron:unsupported';
-            outcome = { success: false, status: 'failed', error: `Unsupported command type: ${type}` };
-          }
-
-          const timeSent = new Date().toISOString();
-          const isNotInstalled = outcome && (outcome.status === 'not_installed' || outcome.app_not_found || outcome.error === 'not_installed');
-          const isSentNotVerified = outcome && outcome.status === 'sent_not_verified';
-          const st = outcome && outcome.success ? (outcome.status || 'succeeded') : (isNotInstalled ? 'not_installed' : (isSentNotVerified ? 'sent_not_verified' : 'failed'));
-          recordCommandTrace(cmdId, type, handlerName, outcome, timeReceived, timeSent);
-
-          if (cmdId) {
-            await fetch(`${config.BACKEND_URL}/api/devices/command-status`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
-              body: JSON.stringify({
-                command_id: cmdId,
-                device_id: devId,
-                status: st,
-                result: outcome,
-                error: outcome && outcome.error ? outcome.error : undefined,
-                client_timestamp: timeSent
-              })
-            }).catch(() => {});
-
-            await fetch(`${config.BACKEND_URL}/api/devices/commands/${encodeURIComponent(cmdId)}/ack`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
-              body: JSON.stringify({ status: st, command_id: cmdId, device_id: devId, result: outcome, client_timestamp: timeSent })
-            }).catch(() => {});
-          }
+          await executeDesktopCommandPacket(cmd, devId, cookieHeader);
         }
       }
     }
@@ -752,6 +899,49 @@ function setupIpcHandlers() {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win && !win.isDestroyed()) {
       win.setIgnoreMouseEvents(ignore, options);
+    }
+  });
+
+  // Toggle overlay focusable so Quick-Chat input can receive keyboard typing cleanly
+  ipcMain.handle('set-overlay-focusable', (_event, focusable) => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.setFocusable(Boolean(focusable));
+      if (focusable) {
+        overlayWindow.focus();
+      }
+    }
+    return true;
+  });
+
+  // Send a quick chat message directly from the top-right perched bird overlay
+  ipcMain.handle('send-quick-chat', async (_event, messageText) => {
+    const msg = String(messageText || '').trim();
+    if (!msg) return { ok: false, error: 'Empty message' };
+    const cookieHeader = await getSessionCookieHeader();
+    if (!cookieHeader) {
+      return { ok: false, authRequired: true, error: 'Please sign in inside SINBHA first.' };
+    }
+    try {
+      const res = await fetch(`${config.BACKEND_URL}/api/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cookie': cookieHeader,
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: JSON.stringify({
+          message: msg,
+          tz_offset_minutes: new Date().getTimezoneOffset(),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+        })
+      });
+      if (res.status === 401) {
+        return { ok: false, authRequired: true, error: 'Session expired. Please open SINBHA to log in.' };
+      }
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    } catch (e) {
+      return { ok: false, error: e.message || 'Network error' };
     }
   });
 
@@ -1005,7 +1195,8 @@ if (!gotTheLock) {
     setTimeout(checkDueRemindersLoop, 3000);
     setInterval(checkDueRemindersLoop, config.REMINDER_POLL_INTERVAL_SECONDS * 1000);
 
-    // Real-time remote command poller (1.0s loop for fast desktop delivery)
+    // Real-time WebSocket + 1.0s fallback poller for instant desktop delivery
+    setTimeout(connectDesktopWebSocket, 1200);
     setTimeout(checkPendingDesktopCommandsLoop, 1000);
     setInterval(checkPendingDesktopCommandsLoop, 1000);
 

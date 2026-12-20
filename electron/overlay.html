@@ -9,22 +9,42 @@
 <body class="overlay-body">
   <div id="desktopBirdContainer" class="desktop-bird-container">
     
-    <!-- Flying / Landed Bird Wrapper -->
-    <div id="overlayFlightWrapper" class="overlay-flight-wrapper">
+    <!-- Flying / Perched Bird Wrapper -->
+    <div id="overlayFlightWrapper" class="overlay-flight-wrapper is-idle-perch">
       <div id="overlayBirdShadow" class="overlay-bird-shadow"></div>
       
       <!-- Interactive Bird Actor -->
-      <div id="overlayBirdActor" class="overlay-bird-actor interactive-area" tabindex="0" role="button" aria-label="Task Reminder Bird. Click for options.">
+      <div id="overlayBirdActor" class="overlay-bird-actor interactive-area" tabindex="0" role="button" aria-label="SINBHA Bird. Tap to chat quickly.">
+        <img id="frameFlyWebp" class="bird-sprite bird-sprite-fly" src="../static/bird/bird_fly_alpha.webp" alt="Flying SINBHA Bird">
         <img id="frameWingsUp" class="bird-sprite bird-sprite-up" src="../static/bird/bird_wings_up.png" alt="Bird Wings Up">
         <img id="frameWingsDown" class="bird-sprite bird-sprite-down" src="../static/bird/bird_wings_down.png" alt="Bird Wings Down">
         <img id="frameLanded" class="bird-sprite bird-sprite-landed" src="../static/bird/bird_landed.png" alt="Perched Bird">
+        <div id="overlayIdleHint" class="overlay-idle-hint">💬 Tap to text</div>
         
         <!-- Note overlay in beak -->
-        <div id="overlayNote" class="overlay-note">
+        <div id="overlayNote" class="overlay-note" style="display: none;">
           <div id="overlayNoteTitle" class="overlay-note-title">Task Title</div>
           <div id="overlayNoteDue" class="overlay-note-due">Due: 8:00 AM</div>
           <div class="overlay-note-tap">tap me 🐘</div>
         </div>
+      </div>
+    </div>
+
+    <!-- Top-Right Quick Chat Bubble (click perched bird to text without opening app) -->
+    <div id="overlayQuickChatPopup" class="overlay-quick-chat interactive-area" style="display: none;">
+      <div class="popup-header">
+        <span class="popup-badge">🦜 SINBHA Quick Text</span>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="qcOpenAppBtn" class="qc-mini-btn" title="Open full SINBHA window">App ↗</button>
+          <button id="qcCloseBtn" class="popup-close-btn" aria-label="Close quick chat">&times;</button>
+        </div>
+      </div>
+      <div id="qcMessages" class="qc-messages">
+        <div class="qc-msg qc-ai">Hey! Text me anything from right here — reminders, PC/phone control, or questions 🐘</div>
+      </div>
+      <div class="qc-input-row">
+        <input id="qcInput" type="text" class="qc-input" placeholder="Text SINBHA..." autocomplete="off" />
+        <button id="qcSendBtn" class="qc-send-btn">Send</button>
       </div>
     </div>
 

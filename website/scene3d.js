@@ -1,5 +1,4 @@
-// SINBHA 3D Centered Multi-Device Mesh Globe (Three.js WebGL — zero falling paper confetti!)
-// Centered living AI globe showing Phone <-> Laptop <-> Tablet <-> Watch <-> Browser <-> Vault operating together
+// SINBHA 3D Centered Connectivity Mesh Globe (Three.js WebGL — clean rotating globe + scroll parallax)
 (function () {
   const canvas = document.getElementById('bg3d');
   if (!canvas) return;
@@ -9,12 +8,18 @@
     mouseY: 0,
     targetX: 0,
     targetY: 0,
+    scrollY: 0,
+    targetScrollY: 0,
     page: 'home',
   };
 
   window.addEventListener('mousemove', (e) => {
     state.targetX = (e.clientX / window.innerWidth) * 2 - 1;
     state.targetY = -(e.clientY / window.innerHeight) * 2 + 1;
+  }, { passive: true });
+
+  window.addEventListener('scroll', () => {
+    state.targetScrollY = window.scrollY || window.pageYOffset || 0;
   }, { passive: true });
 
   window.setSinbha3DPage = function (pageName) {
@@ -140,9 +145,9 @@
     // Luminous meridian & orbital frosted-glass tracks
     const orbitSpecs = [
       { r: 2.35, rx: Math.PI * 0.42, ry: 0.12, color: 0xffb8cc, op: 0.38 },
-      { r: 2.95, rx: -Math.PI * 0.24, ry: Math.PI * 0.28, color: 0xf67aa0, op: 0.28 },
-      { r: 3.45, rx: Math.PI * 0.16, ry: -Math.PI * 0.32, color: 0xffd2e0, op: 0.34 },
-      { r: 2.05, rx: 0.0, ry: Math.PI * 0.5, color: 0xf25f85, op: 0.16 },
+      { r: 2.85, rx: -Math.PI * 0.24, ry: Math.PI * 0.28, color: 0xf67aa0, op: 0.30 },
+      { r: 3.30, rx: Math.PI * 0.16, ry: -Math.PI * 0.32, color: 0xffd2e0, op: 0.34 },
+      { r: 2.05, rx: 0.0, ry: Math.PI * 0.5, color: 0xf25f85, op: 0.18 },
     ];
     const orbits = orbitSpecs.map((sp) => {
       const m = new THREE.Mesh(
@@ -150,7 +155,7 @@
         new THREE.MeshStandardMaterial({
           color: sp.color,
           emissive: sp.color,
-          emissiveIntensity: 0.2,
+          emissiveIntensity: 0.22,
           roughness: 0.42,
           metalness: 0.06,
           transparent: true,
@@ -162,120 +167,65 @@
       return m;
     });
 
-    // Helper: create recognizable pastel-metallic device material
-    const bodyMat = (hex) => new THREE.MeshPhysicalMaterial({
-      color: hex,
-      emissive: 0xffe4ec,
-      emissiveIntensity: 0.12,
-      roughness: 0.28,
-      metalness: 0.1,
-      clearcoat: 0.7,
-    });
-    const screenMat = (hex = 0xfff5f8) => new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: 0.92 });
-
-    // Orbiting 3D Device Nodes + AI Core Links
-    const devices = [];
-    function addDevice(name, mesh, radius, speed, phase, tiltY, yAmp) {
-      hub.add(mesh);
-      const coreLine = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
-        new THREE.LineBasicMaterial({ color: 0xf25f85, transparent: true, opacity: 0.2 })
+    // ---- 2. Pure Globe Connectivity Nodes & Signal Pulses (zero device meshes) ----
+    const signalNodes = [];
+    const nodeCoords = [
+      { lat: 0.48, lon: 0.3, r: 2.06 },
+      { lat: -0.36, lon: 1.45, r: 2.06 },
+      { lat: 0.72, lon: 2.6, r: 2.06 },
+      { lat: -0.58, lon: 3.85, r: 2.06 },
+      { lat: 0.18, lon: 4.9, r: 2.06 },
+      { lat: -0.15, lon: 5.75, r: 2.06 },
+      { lat: 1.05, lon: 0.95, r: 2.06 },
+      { lat: -0.95, lon: 2.25, r: 2.06 },
+    ];
+    const nodeGeo = new THREE.SphereGeometry(0.085, 16, 16);
+    const haloGeo = new THREE.SphereGeometry(0.15, 14, 14);
+    for (let i = 0; i < nodeCoords.length; i++) {
+      const c = nodeCoords[i];
+      const pos = new THREE.Vector3(
+        c.r * Math.cos(c.lat) * Math.cos(c.lon),
+        c.r * Math.sin(c.lat),
+        c.r * Math.cos(c.lat) * Math.sin(c.lon)
       );
-      hub.add(coreLine);
-      const corePulse = new THREE.Mesh(
-        new THREE.SphereGeometry(0.055, 12, 12),
-        new THREE.MeshBasicMaterial({ color: 0xf25f85, transparent: true, opacity: 0.72 })
+      const dot = new THREE.Mesh(
+        nodeGeo,
+        new THREE.MeshBasicMaterial({ color: i % 2 === 0 ? 0xf25f85 : 0xff9ebb, transparent: true, opacity: 0.9 })
       );
-      hub.add(corePulse);
-      const rec = { name, mesh, radius, speed, phase, tiltY, yAmp, coreLine, corePulse };
-      devices.push(rec);
-      return rec;
+      dot.position.copy(pos);
+      const halo = new THREE.Mesh(
+        haloGeo,
+        new THREE.MeshBasicMaterial({ color: 0xf47295, transparent: true, opacity: 0.25 })
+      );
+      halo.position.copy(pos);
+      const coreRay = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), pos.clone()]),
+        new THREE.LineBasicMaterial({ color: 0xf25f85, transparent: true, opacity: 0.18 })
+      );
+      hub.add(dot, halo, coreRay);
+      signalNodes.push({ pos, dot, halo, phase: i * 0.85 });
     }
 
-    // 1. Android Phone
-    const phone = new THREE.Group();
-    phone.add(new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.82, 0.065), bodyMat(0xeb89a6)));
-    const pScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 0.69), screenMat(0xfff3f7));
-    pScreen.position.z = 0.036;
-    const pDot = new THREE.Mesh(new THREE.CircleGeometry(0.035, 12), new THREE.MeshBasicMaterial({ color: 0xf25f85 }));
-    pDot.position.set(0, -0.27, 0.038);
-    phone.add(pScreen, pDot);
-    const dPhone = addDevice('phone', phone, 2.55, 0.38, 0.15, 0.35, 0.55);
-
-    // 2. Windows Laptop
-    const laptop = new THREE.Group();
-    laptop.add(new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.05, 0.64), bodyMat(0xffe0e8)));
-    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.56, 0.045), bodyMat(0xf49bb5));
-    lid.position.set(0, 0.27, -0.29);
-    lid.rotation.x = -0.2;
-    const lScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.45), screenMat(0xffffff));
-    lScreen.position.set(0, 0.27, -0.262);
-    lScreen.rotation.x = -0.2;
-    laptop.add(lid, lScreen);
-    const dLaptop = addDevice('laptop', laptop, 3.15, 0.28, 2.25, -0.35, 0.6);
-
-    // 3. Tablet / iPad
-    const tablet = new THREE.Group();
-    tablet.add(new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.56, 0.055), bodyMat(0xf7a4bc)));
-    const tScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.46), screenMat(0xfff8fa));
-    tScreen.position.z = 0.031;
-    const tBar = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.025), new THREE.MeshBasicMaterial({ color: 0xf25f85, transparent: true, opacity: 0.7 }));
-    tBar.position.set(0, -0.18, 0.033);
-    tablet.add(tScreen, tBar);
-    const dTablet = addDevice('tablet', tablet, 2.95, 0.31, 4.35, 0.55, 0.65);
-
-    // 4. Smart Watch / Voice Node
-    const watch = new THREE.Group();
-    watch.add(new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.62, 0.04), bodyMat(0xffc0d2)));
-    const wFace = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.06, 20), bodyMat(0xf26b92));
-    wFace.rotation.x = Math.PI * 0.5;
-    const wGlass = new THREE.Mesh(new THREE.CircleGeometry(0.145, 20), screenMat(0xfff4f7));
-    wGlass.position.z = 0.034;
-    watch.add(wFace, wGlass);
-    const dWatch = addDevice('watch', watch, 2.38, 0.46, 3.3, -0.2, 0.75);
-
-    // 5. Browser Automation Globe Node
-    const browserNode = new THREE.Group();
-    browserNode.add(new THREE.Mesh(
-      new THREE.SphereGeometry(0.22, 20, 20),
-      new THREE.MeshPhysicalMaterial({ color: 0xffd2e0, roughness: 0.2, metalness: 0.12, transparent: true, opacity: 0.78 })
-    ));
-    const bRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.32, 0.022, 10, 32),
-      new THREE.MeshBasicMaterial({ color: 0xf25f85, transparent: true, opacity: 0.52 })
-    );
-    bRing.rotation.x = Math.PI * 0.4;
-    browserNode.add(bRing);
-    const dBrowser = addDevice('browser', browserNode, 3.4, 0.24, 5.4, -0.45, 0.5);
-
-    // 6. Encrypted Safe Data Vault Crystal
-    const vault = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.27, 0),
-      new THREE.MeshPhysicalMaterial({ color: 0xf47295, emissive: 0xffb3c9, emissiveIntensity: 0.18, roughness: 0.16, metalness: 0.2, clearcoat: 1.0, transparent: true, opacity: 0.72 })
-    );
-    const dVault = addDevice('vault', vault, 2.65, 0.34, 1.25, 0.72, 0.78);
-
-    // ---- 2. Cross-Device Mesh Links (Phone <-> Laptop <-> Tablet <-> Watch <-> Browser <-> Vault!) ----
-    const peerSpecs = [
-      [dPhone, dLaptop, 0.0],
-      [dLaptop, dTablet, 0.2],
-      [dTablet, dPhone, 0.4],
-      [dPhone, dWatch, 0.55],
-      [dLaptop, dBrowser, 0.7],
-      [dTablet, dVault, 0.85],
+    // Curved connectivity beams linking points across the globe
+    const arcPairs = [
+      [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [6, 2], [7, 4], [0, 3], [1, 5]
     ];
-    const peerLinks = peerSpecs.map(([a, b, offset]) => {
+    const arcBeams = arcPairs.map(([iA, iB], idx) => {
+      const a = signalNodes[iA].pos;
+      const b = signalNodes[iB].pos;
+      const mid = a.clone().add(b).multiplyScalar(0.5).normalize().multiplyScalar(2.65);
+      const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
+      const pts = curve.getPoints(28);
       const line = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
-        new THREE.LineBasicMaterial({ color: 0xf47295, transparent: true, opacity: 0.26 })
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({ color: 0xf47295, transparent: true, opacity: 0.3 })
       );
-      hub.add(line);
-      const packet = new THREE.Mesh(
-        new THREE.SphereGeometry(0.06, 12, 12),
-        new THREE.MeshBasicMaterial({ color: 0xe84876, transparent: true, opacity: 0.85 })
+      const pulse = new THREE.Mesh(
+        new THREE.SphereGeometry(0.055, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0xe84876, transparent: true, opacity: 0.9 })
       );
-      hub.add(packet);
-      return { a, b, offset, line, packet };
+      hub.add(line, pulse);
+      return { curve, pulse, offset: idx * 0.14 };
     });
 
     // ---- 3. Calm Ambient Background Constellation (zero falling confetti!) ----
@@ -347,61 +297,38 @@
       const t = clock.getElapsedTime();
       state.mouseX += (state.targetX - state.mouseX) * 0.05;
       state.mouseY += (state.targetY - state.mouseY) * 0.05;
+      state.scrollY += (state.targetScrollY - state.scrollY) * 0.08;
+      const scrollNorm = Math.min(state.scrollY / 900, 1.6);
 
       const tgt = pageTargets[state.page] || pageTargets.home;
       hub.position.x += (tgt.x - hub.position.x) * 0.04;
-      hub.position.y += (tgt.y + Math.sin(t * 0.65) * 0.1 - hub.position.y) * 0.04;
-      hub.position.z += (tgt.z - hub.position.z) * 0.04;
+      hub.position.y += (tgt.y + Math.sin(t * 0.65) * 0.1 - scrollNorm * 0.35 - hub.position.y) * 0.04;
+      hub.position.z += (tgt.z - scrollNorm * 0.6 - hub.position.z) * 0.04;
       const curS = hub.scale.x + (tgt.s - hub.scale.x) * 0.04;
       hub.scale.setScalar(curS);
 
-      hub.rotation.y = t * 0.09 + state.mouseX * 0.28;
-      hub.rotation.x = state.mouseY * 0.15;
+      hub.rotation.y = t * 0.16 + state.mouseX * 0.32 + scrollNorm * 0.85;
+      hub.rotation.x = state.mouseY * 0.16 + scrollNorm * 0.18;
 
       const breathe = 1 + Math.sin(t * 1.3) * 0.04;
       core.scale.setScalar(breathe);
-      globeShell.rotation.y = t * 0.12;
-      neuralShell.rotation.y = -t * 0.16;
-      neuralShell.rotation.x = t * 0.08;
+      globeShell.rotation.y = t * 0.18;
+      neuralShell.rotation.y = -t * 0.2;
+      neuralShell.rotation.x = t * 0.09;
 
-      orbits[0].rotation.z = t * 0.22;
-      orbits[1].rotation.z = -t * 0.18;
-      orbits[2].rotation.z = t * 0.13;
-      orbits[3].rotation.y = Math.PI * 0.5 + t * 0.15;
+      orbits[0].rotation.z = t * 0.26;
+      orbits[1].rotation.z = -t * 0.2;
+      orbits[2].rotation.z = t * 0.15;
+      orbits[3].rotation.y = Math.PI * 0.5 + t * 0.18;
 
-      // Move orbiting devices & core links
-      for (const d of devices) {
-        const ang = t * d.speed + d.phase;
-        const x = Math.cos(ang) * d.radius;
-        const z = Math.sin(ang) * d.radius;
-        const y = Math.sin(ang * 1.2 + d.tiltY) * d.yAmp;
-        d.mesh.position.set(x, y, z);
-        d.mesh.rotation.y = -ang + 0.3;
-
-        const cArr = d.coreLine.geometry.attributes.position.array;
-        cArr[0] = 0; cArr[1] = 0; cArr[2] = 0;
-        cArr[3] = x; cArr[4] = y; cArr[5] = z;
-        d.coreLine.geometry.attributes.position.needsUpdate = true;
-
-        const travel = (Math.sin(t * 1.45 + d.phase) + 1) * 0.5;
-        d.corePulse.position.set(x * travel, y * travel, z * travel);
+      // Pulse connectivity nodes and stream signal packets along globe arcs
+      for (const n of signalNodes) {
+        const pulseScale = 1 + 0.35 * Math.sin(t * 2.4 + n.phase);
+        n.halo.scale.setScalar(pulseScale);
       }
-
-      // Update live cross-device mesh beams & traveling packets between devices!
-      for (const p of peerLinks) {
-        const pa = p.a.mesh.position;
-        const pb = p.b.mesh.position;
-        const arr = p.line.geometry.attributes.position.array;
-        arr[0] = pa.x; arr[1] = pa.y; arr[2] = pa.z;
-        arr[3] = pb.x; arr[4] = pb.y; arr[5] = pb.z;
-        p.line.geometry.attributes.position.needsUpdate = true;
-
-        const u = (Math.sin(t * 1.15 + p.offset * Math.PI * 2) + 1) * 0.5;
-        p.packet.position.set(
-          pa.x + (pb.x - pa.x) * u,
-          pa.y + (pb.y - pa.y) * u,
-          pa.z + (pb.z - pa.z) * u
-        );
+      for (const b of arcBeams) {
+        const u = (t * 0.45 + b.offset) % 1.0;
+        b.pulse.position.copy(b.curve.getPoint(u));
       }
 
       // Calm breathing background constellation

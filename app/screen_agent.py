@@ -389,23 +389,237 @@ def execute_native_action(action: dict, relay_manager=None, user_id: Optional[in
 # 5. MASTER SCREEN TASK LOOP
 # ============================================================================
 
+def _find_connected_windows_device(user_id: int, relay_manager, db_module=None) -> Optional[dict]:
+    """Returns trusted online Windows/laptop device if connected to relay_manager."""
+    if not relay_manager:
+        return None
+    db_mod = db_module or db
+    try:
+        devs = db_mod.get_user_devices(user_id) or []
+    except Exception:
+        return None
+    for d in devs:
+        if d.get("status") != "trusted":
+            continue
+        plat = (d.get("platform") or "").lower()
+        if any(k in plat for k in ("win", "laptop", "pc", "desktop")):
+            if hasattr(relay_manager, "is_device_connected") and relay_manager.is_device_connected(user_id, d["device_id"]):
+                return d
+    return None
+
+
+async def run_windows_ui_relay_loop(
+    user_id: int,
+    goal: str,
+    relay_manager,
+    creds: Optional[dict] = None,
+    max_steps: int = 15,
+    time_limit_seconds: float = 90.0,
+    db_module=None,
+    already_confirmed: bool = False,
+    target_device_id: Optional[str] = None,
+    mock_tree_provider=None,
+    mock_action_executor=None,
+) -> dict:
+    """
+    Runs stateful turn-by-turn Windows UI Automation control via relay_manager ('desktop_screen_action').
+    Enables Phone <-> Cloud <-> Laptop full UI control even when backend runs remotely on Render.
+    """
+    from app.android_screen_agent import (
+        _format_interactive_elements,
+        call_android_action_model,
+        parse_action_from_llm,
+        get_screen_session,
+        update_screen_session,
+    )
+
+    db_mod = db_module or db
+    clean_goal = (goal or "").strip()
+    if not clean_goal:
+        return {"success": False, "status": "invalid_goal", "message": "Please specify a goal for Windows screen control."}
+
+    if db_mod.get_emergency_stopped(user_id):
+        return {"success": False, "status": "stopped", "step_count": 0, "message": "Emergency STOP active. Halted."}
+
+    start_time = time.time()
+    step_history: List[dict] = []
+    target_dev = target_device_id or "laptop"
+
+    if relay_manager and hasattr(relay_manager, "notify_screen_agent_state"):
+        await relay_manager.notify_screen_agent_state(user_id, active=True, goal=clean_goal)
+
+    try:
+        for step in range(1, max_steps + 1):
+            if db_mod.get_emergency_stopped(user_id):
+                return {"success": False, "status": "stopped", "step_count": step - 1, "message": "Stopped by Emergency STOP. 🛑"}
+            if (time.time() - start_time) > time_limit_seconds:
+                return {"success": False, "status": "timed_out", "step_count": step - 1, "message": "Windows screen task timed out."}
+
+            # Step 1: Observe Windows UI Automation tree via Electron relay
+            if mock_tree_provider:
+                tree_data = mock_tree_provider(step)
+            else:
+                cmd_id = f"cmd_win_tree_{int(time.time() * 1000)}_{step}"
+                relay_res = await relay_manager.relay_command(
+                    user_id,
+                    {
+                        "id": cmd_id,
+                        "sender_device": "server",
+                        "target_device": target_dev,
+                        "type": "desktop_screen_action",
+                        "payload": {"action": "dump_tree"},
+                    },
+                )
+                if not relay_res.get("success"):
+                    return {
+                        "success": False,
+                        "status": "device_communication_failed",
+                        "error": relay_res.get("error", "RELAY_FAILED"),
+                        "message": f"Could not reach Windows laptop: {relay_res.get('message')}",
+                    }
+                completion = await relay_manager.wait_for_command_completion(user_id, cmd_id, timeout=8.0)
+                tree_data = completion.get("result") or {}
+                if not completion.get("success") or tree_data.get("blocked"):
+                    return {
+                        "success": False,
+                        "status": "blocked" if tree_data.get("blocked") else "tree_failed",
+                        "error": tree_data.get("error") or completion.get("error") or "WINDOWS_UI_ERROR",
+                        "message": tree_data.get("message") or completion.get("error") or "Could not inspect Windows screen.",
+                    }
+
+            win_title = tree_data.get("window_title") or "Windows Desktop"
+            visible_text = tree_data.get("visible_text") or ""
+            if any(kw in win_title.lower() for kw in NEVER_CAPTURE_KEYWORDS):
+                return {
+                    "success": False,
+                    "status": "blocked",
+                    "error": "NEVER_TOUCH_WINDOW_BLOCKED",
+                    "message": f"Paused: active window '{win_title}' is sensitive.",
+                }
+
+            # Step 2: Decide single atomic desktop UI action
+            ui_elements = _format_interactive_elements(tree_data.get("nodes", []))
+            if mock_action_executor:
+                chosen = mock_action_executor(step, tree_data)
+            else:
+                prior_session = get_screen_session(user_id, "laptop")
+                hist_str = "; ".join(f"{s['action']}: {s['details']}" for s in step_history[-4:])
+                prev_ctx = ""
+                if prior_session and not hist_str:
+                    prev_ctx = (
+                        f"PREVIOUS TURN WINDOWS SESSION (continue from this window): "
+                        f"window={prior_session.get('app_or_window', '')}, last_goal={prior_session.get('last_goal', '')}\n"
+                    )
+                prompt_ctx = (
+                    f"GOAL: {clean_goal}\n"
+                    f"CURRENT WINDOW: {win_title}\n"
+                    + prev_ctx
+                    + (f"PREVIOUS STEPS: {hist_str}\n" if hist_str else "")
+                    + (f"INTERACTIVE ELEMENTS:\n{ui_elements}\n\n" if ui_elements else "")
+                    + f"VISIBLE TEXT:\n{visible_text[:2000]}"
+                )
+                model_reply = await call_android_action_model(prompt_ctx, creds, platform_mode="windows")
+                chosen = parse_action_from_llm(model_reply)
+
+            act_type = (chosen.get("action") or "finished").lower()
+            if act_type == "_error":
+                return {"success": False, "status": "model_error", "message": chosen.get("message") or "Model action failed."}
+
+            if act_type == "finished":
+                summary = chosen.get("summary") or f"Completed '{clean_goal}' on Windows ({win_title})."
+                update_screen_session(user_id, "laptop", win_title, clean_goal, f"finished: {summary}", ui_elements[:400])
+                active_screen_task_memory[user_id] = {"goal": clean_goal, "history": step_history, "timestamp": time.time()}
+                return {
+                    "success": True,
+                    "status": "done",
+                    "step_count": step,
+                    "message": summary,
+                    "history": step_history,
+                }
+
+            # Action gating
+            target_str = f"{chosen.get('target', '')} {chosen.get('text', '')}".lower()
+            if not already_confirmed and any(v in target_str or v in act_type for v in GATED_ACTION_VERBS):
+                return {
+                    "success": False,
+                    "status": "action_gated",
+                    "step_count": step - 1,
+                    "requires_confirmation": True,
+                    "action": chosen,
+                    "message": f"Confirmation required on laptop before '{act_type}': {chosen.get('target') or chosen.get('text')}",
+                }
+
+            # Safe typing guard
+            if act_type == "type_text":
+                safe, reason = validate_safe_typing(chosen.get("text", ""))
+                if not safe:
+                    return {"success": False, "status": "secret_typing_refused", "error": "SECRET_TYPING_REFUSED", "message": reason}
+
+            # Execute action on Windows PC
+            if mock_action_executor:
+                exec_res = {"success": True, "message": f"Mock executed {act_type}"}
+            else:
+                act_cmd_id = f"cmd_win_act_{int(time.time() * 1000)}_{step}"
+                await relay_manager.relay_command(
+                    user_id,
+                    {
+                        "id": act_cmd_id,
+                        "sender_device": "server",
+                        "target_device": target_dev,
+                        "type": "desktop_screen_action",
+                        "payload": chosen,
+                    },
+                )
+                comp = await relay_manager.wait_for_command_completion(user_id, act_cmd_id, timeout=8.0)
+                exec_res = comp.get("result") or {"success": comp.get("success", False), "error": comp.get("error")}
+
+            step_desc = f"{act_type}: {chosen.get('target') or chosen.get('text') or chosen.get('package') or chosen.get('page') or ''}"
+            step_history.append({"step": step, "action": act_type, "details": step_desc, "success": bool(exec_res.get("success"))})
+            if not exec_res.get("success"):
+                return {
+                    "success": False,
+                    "status": "execution_failed",
+                    "step_count": step,
+                    "message": f"Laptop step failed: {exec_res.get('message') or exec_res.get('error')}",
+                }
+
+            update_screen_session(user_id, "laptop", win_title, clean_goal, step_desc, ui_elements[:400])
+            await asyncio.sleep(0.45)
+
+        return {"success": False, "status": "max_steps_exceeded", "step_count": max_steps, "message": f"Reached {max_steps} steps."}
+    finally:
+        if relay_manager and hasattr(relay_manager, "notify_screen_agent_state"):
+            await relay_manager.notify_screen_agent_state(user_id, active=False, goal=clean_goal)
+
+
 async def run_screen_task_loop(
     user_id: int,
     goal: str,
     creds: Optional[dict] = None,
     max_steps: int = 25,
     time_limit_seconds: float = 180.0,
-    relay_manager = None
+    relay_manager = None,
+    already_confirmed: bool = False,
 ) -> dict:
     """
     Main vision-action loop for screen_task(goal):
-    1. Checks emergency stop before every step.
-    2. Captures screen with DPI awareness & sensitive window check.
-    3. Calls vision model for next action.
-    4. Gating check: if action is sensitive (send, buy, delete), pauses for confirmation.
-    5. Performs safe native action.
-    6. Captures again to verify and repeats until done or max_steps.
+    1. If a Windows laptop companion is online via relay_manager, runs live desktop UI relay control.
+    2. Otherwise falls back to local DPI-aware vision-action loop.
     """
+    if relay_manager is not None:
+        win_dev = _find_connected_windows_device(user_id, relay_manager, db_module=db)
+        if win_dev:
+            return await run_windows_ui_relay_loop(
+                user_id=user_id,
+                goal=goal,
+                relay_manager=relay_manager,
+                creds=creds,
+                max_steps=min(max_steps, 15),
+                time_limit_seconds=min(time_limit_seconds, 90.0),
+                db_module=db,
+                already_confirmed=already_confirmed,
+                target_device_id=win_dev["device_id"],
+            )
     if creds is None:
         creds = get_llm_credentials("auto")
     if not creds:

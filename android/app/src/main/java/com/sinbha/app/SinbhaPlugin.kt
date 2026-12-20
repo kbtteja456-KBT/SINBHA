@@ -220,6 +220,9 @@ class SinbhaPlugin : Plugin() {
         } else {
             true
         }
+        if (hasOverlay) {
+            OverlayBirdService.startIdle(ctx)
+        }
 
         val hasNotifications = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
@@ -586,6 +589,9 @@ class SinbhaPlugin : Plugin() {
             Settings.canDrawOverlays(ctx)
         } else {
             true
+        }
+        if (hasOverlay) {
+            OverlayBirdService.startIdle(ctx)
         }
         val hasNotifications = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
         val hasExactAlarm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

@@ -26,6 +26,7 @@ SUPPORTED_COMMAND_TYPES = [
     "get_device_status",
     "android_screen_task",
     "accessibility_action",
+    "desktop_screen_action",
     "get_notifications",
     "get_inbox",
 ]
@@ -66,6 +67,7 @@ DEFAULT_PLATFORM_SUPPORTED_TOOLS = {
         "find_installed_app",
         "type_text",
         "press_keys",
+        "desktop_screen_action",
         "send_note",
         "emergency_stop",
         "get_device_status",
@@ -77,6 +79,7 @@ DEFAULT_PLATFORM_SUPPORTED_TOOLS = {
         "find_installed_app",
         "type_text",
         "press_keys",
+        "desktop_screen_action",
         "send_note",
         "emergency_stop",
         "get_device_status",
@@ -88,6 +91,7 @@ DEFAULT_PLATFORM_SUPPORTED_TOOLS = {
         "find_installed_app",
         "type_text",
         "press_keys",
+        "desktop_screen_action",
         "send_note",
         "emergency_stop",
         "get_device_status",
@@ -154,6 +158,11 @@ COMMAND_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "description": "Locks the desktop workstation screen.",
         "required_fields": [],
         "optional_fields": [],
+    },
+    "desktop_screen_action": {
+        "description": "Performs a safe Windows UI Automation inspection or atomic UI interaction step.",
+        "required_fields": [],
+        "optional_fields": ["action", "target", "x", "y", "text", "press_enter", "package", "app", "page", "keys", "direction"],
     },
 }
 

@@ -10,12 +10,67 @@
     liveUserEmail = sessionStorage.getItem('sinbha_pg_email') || '';
   } catch (_) {}
 
-  // ---------------- 1. SPA Router ----------------
+  // ---------------- 1. SPA Router & 3D Scroll Reveal ----------------
   const pages = ['home', 'downloads', 'playground', 'updates', 'setup'];
+  const scrollBar = document.getElementById('scrollProgressBar');
+  const navbarEl = document.querySelector('.navbar');
+
+  let revealObserver = null;
+  function initScrollRevealsForPage(pageEl) {
+    if (!pageEl) return;
+    const targets = pageEl.querySelectorAll('.hero-grid > div, .section-head, .feat-card, .dl-card, .flow-node, .studio-pane, .step-card, .rel-item');
+    targets.forEach((el, idx) => {
+      el.classList.add('reveal-item');
+      el.classList.remove('is-revealed');
+      el.style.setProperty('--reveal-delay', `${Math.min((idx % 6) * 65, 325)}ms`);
+    });
+
+    if (revealObserver) revealObserver.disconnect();
+    if ('IntersectionObserver' in window) {
+      revealObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add('is-revealed');
+              revealObserver.unobserve(entry.target);
+            }
+          });
+        },
+        { threshold: 0.08, rootMargin: '0px 0px -24px 0px' }
+      );
+      targets.forEach((el) => revealObserver.observe(el));
+    } else {
+      targets.forEach((el) => el.classList.add('is-revealed'));
+    }
+
+    // Immediately reveal items already in the initial viewport
+    requestAnimationFrame(() => {
+      const vh = window.innerHeight || 800;
+      targets.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.top < vh * 0.96) el.classList.add('is-revealed');
+      });
+    });
+  }
+
+  function updateScrollEffects() {
+    const scrollTop = window.scrollY || window.pageYOffset || 0;
+    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    if (scrollBar) {
+      scrollBar.style.width = `${Math.min(100, Math.max(0, (scrollTop / maxScroll) * 100))}%`;
+    }
+    if (navbarEl) {
+      navbarEl.classList.toggle('scrolled', scrollTop > 20);
+    }
+  }
+  window.addEventListener('scroll', updateScrollEffects, { passive: true });
+  updateScrollEffects();
+
   function navigate(route) {
     const clean = pages.includes(route) ? route : 'home';
     document.querySelectorAll('.page').forEach((el) => el.classList.remove('active'));
-    document.getElementById(`page-${clean}`)?.classList.add('active');
+    const activePage = document.getElementById(`page-${clean}`);
+    activePage?.classList.add('active');
     document.querySelectorAll('.nav-btn[data-route]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.route === clean);
     });
@@ -23,7 +78,9 @@
       history.replaceState(null, '', `#${clean}`);
     }
     if (window.setSinbha3DPage) window.setSinbha3DPage(clean);
+    initScrollRevealsForPage(activePage);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    setTimeout(updateScrollEffects, 120);
   }
   document.querySelectorAll('[data-route]').forEach((el) => {
     el.addEventListener('click', (e) => {
@@ -343,6 +400,9 @@
         tl.appendChild(div);
       });
       bindTiltCards();
+      if (document.getElementById('page-updates')?.classList.contains('active')) {
+        initScrollRevealsForPage(document.getElementById('page-updates'));
+      }
     }
 
     if (label) label.textContent = `Synced live at ${new Date().toLocaleTimeString()}`;
