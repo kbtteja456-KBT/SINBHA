@@ -23,6 +23,7 @@ import datetime
 import httpx
 import logging
 import asyncio
+import weakref
 from typing import Optional, List
 
 from app.agent_tools import default_registry, ToolRegistry
@@ -37,7 +38,21 @@ from app.llm_provider_config import (
 # Constants
 MAX_AGENT_STEPS = 5           # Max LLM round-trips per user message
 AGENT_TIMEOUT_SECONDS = 60    # Total wall-clock timeout for the entire agent loop
-LLM_CALL_TIMEOUT = 30         # Per-LLM-call timeout
+LLM_CALL_TIMEOUT = 22         # Per-LLM-call timeout (fast failover if upstream stalls)
+
+_HTTP_CLIENTS_BY_LOOP: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+def _get_llm_http_client() -> httpx.AsyncClient:
+    """Returns a persistent keep-alive httpx.AsyncClient scoped cleanly to the active event loop."""
+    loop = asyncio.get_running_loop()
+    client = _HTTP_CLIENTS_BY_LOOP.get(loop)
+    if client is None or getattr(client, "is_closed", False):
+        client = httpx.AsyncClient(
+            timeout=LLM_CALL_TIMEOUT,
+            limits=httpx.Limits(max_keepalive_connections=16, max_connections=40),
+        )
+        _HTTP_CLIENTS_BY_LOOP[loop] = client
+    return client
 
 logger = logging.getLogger("sinbha.llm_reliability")
 APPROVED_PROVIDERS = {"groq", "gemini", "openrouter", "dev_local"}
@@ -311,12 +326,12 @@ async def _call_llm_with_tools(
     for attempt in range(max_retries + 1):
         t0 = time.time()
         try:
-            async with httpx.AsyncClient(timeout=LLM_CALL_TIMEOUT) as client:
-                response = await client.post(
-                    creds["endpoint"],
-                    headers=headers,
-                    json=payload,
-                )
+            client = _get_llm_http_client()
+            response = await client.post(
+                creds["endpoint"],
+                headers=headers,
+                json=payload,
+            )
             latency_ms = (time.time() - t0) * 1000.0
 
             if response.status_code == 200:
@@ -377,8 +392,8 @@ async def _call_llm_with_tools(
                     mark_model_lockout(provider, model, 300.0)
                     return {"success": False, "error": "rate_limit", "status": 429, "provider": provider, "model": model, "daily_limit": True}
                 if attempt < max_retries:
-                    # Briefly queue/backoff before retrying transient minute limits
-                    await asyncio.sleep(1.5)
+                    # Brief backoff before retrying transient minute limits
+                    await asyncio.sleep(0.35)
                     continue
                 telemetry.mark_lockout(f"{provider}:{model}", 180.0, "rate_limit")
                 return {"success": False, "error": "rate_limit", "status": 429, "provider": provider, "model": model, "daily_limit": False}
@@ -405,7 +420,7 @@ async def _call_llm_with_tools(
                 log_llm_reliability("server_error", provider, model, attempt=attempt+1, status_code=response.status_code, latency_ms=latency_ms)
                 telemetry.record_error("server_error")
                 if attempt < max_retries:
-                    await asyncio.sleep(1.0 * (2 ** attempt))
+                    await asyncio.sleep(0.4 * (2 ** attempt))
                     continue
                 return {"success": False, "error": "server_error", "status": response.status_code, "provider": provider, "model": model}
 
@@ -418,7 +433,7 @@ async def _call_llm_with_tools(
             latency_ms = (time.time() - t0) * 1000.0
             log_llm_reliability("timeout", provider, model, attempt=attempt+1, latency_ms=latency_ms)
             if attempt < max_retries:
-                await asyncio.sleep(1.0 * (2 ** attempt))
+                await asyncio.sleep(0.4 * (2 ** attempt))
                 continue
             return {"success": False, "error": "timeout", "provider": provider, "model": model}
 
@@ -524,6 +539,7 @@ async def run_agent_loop(
     db_module=None,
     relay_manager=None,
     registry: ToolRegistry = None,
+    active_provider: Optional[str] = None,
 ) -> AgentResult:
     """
     Runs the agent loop:
@@ -553,7 +569,8 @@ async def run_agent_loop(
             error="emergency_stopped",
         )
 
-    active_provider = db_module.get_active_ai_provider(user_id) if hasattr(db_module, "get_active_ai_provider") else "auto"
+    if active_provider is None:
+        active_provider = db_module.get_active_ai_provider(user_id) if hasattr(db_module, "get_active_ai_provider") else "auto"
     if active_provider == "disabled":
         return AgentResult(
             reply="External AI model processing is currently disabled in your Settings. You can re-enable it in Settings at any time! 🐘",

@@ -33,10 +33,10 @@ def test_version_check():
     res = client.get("/api/app/version-check")
     assert res.status_code == 200
     data = res.json()
-    assert "SINBHA.apk" in data["download_url_android"]
-    assert "SINBHA-Setup.exe" in data["download_url_desktop"]
-    assert "android-v" in data["download_url_android"]
-    assert "windows-v" in data["download_url_desktop"]
+    assert data["download_url_android"].endswith("/download/android")
+    assert data["download_url_desktop"].endswith("/download/windows")
+    assert "github.com" not in data["download_url_android"]
+    assert "github.com" not in data["download_url_desktop"]
 
 def test_notifications_sync_and_retrieval(auth_user):
     token = auth_user["token"]

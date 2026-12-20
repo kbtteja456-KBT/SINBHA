@@ -5,7 +5,7 @@ import socket
 import re
 import datetime
 import logging
-from fastapi import FastAPI, HTTPException, Depends, Request, Response, status, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Depends, Request, Response, status, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse
 from pydantic import BaseModel
@@ -214,6 +214,12 @@ def get_local_ip():
     except Exception:
         return "127.0.0.1"
 
+async def _run_db_reads(*calls):
+    """Run independent read-only DB calls concurrently on pooled DBs (Mongo/Postgres), sequentially on SQLite."""
+    if getattr(db, "is_sqlite", False):
+        return [fn(*args) for fn, *args in calls]
+    return await asyncio.gather(*(asyncio.to_thread(fn, *args) for fn, *args in calls))
+
 def is_dev_mode_active() -> bool:
     """Checks if DEV_MODE is enabled and allowed (always False in production)."""
     return is_dev_mode_allowed()
@@ -346,18 +352,29 @@ async def signup_endpoint(payload: SignupRequest, request: Request, response: Re
     """
     check_endpoint_rate_limits(request)
     try:
-        user = db.create_user(
-            email=payload.email,
-            password=payload.password,
-            is_18=payload.get_is_18(),
-            agreed_terms=payload.get_agreed_terms(),
-            timezone_name=payload.timezone or "UTC",
-            is_verified=False,
-        )
-        # Send verification email with expiring link
+        if getattr(db, "is_sqlite", False):
+            user = db.create_user(
+                email=payload.email,
+                password=payload.password,
+                is_18=payload.get_is_18(),
+                agreed_terms=payload.get_agreed_terms(),
+                timezone_name=payload.timezone or "UTC",
+                is_verified=False,
+            )
+        else:
+            user = await asyncio.to_thread(
+                db.create_user,
+                email=payload.email,
+                password=payload.password,
+                is_18=payload.get_is_18(),
+                agreed_terms=payload.get_agreed_terms(),
+                timezone_name=payload.timezone or "UTC",
+                is_verified=False,
+            )
+        # Send verification email off the asyncio event loop so other requests never stall
         email_sent = False
         if user.get("verification_token"):
-            email_sent = bool(email_service.send_verification_email(user["email"], user["verification_token"]))
+            email_sent = bool(await asyncio.to_thread(email_service.send_verification_email, user["email"], user["verification_token"]))
 
         # Do NOT auto-login without email confirmation!
         return {
@@ -381,7 +398,7 @@ async def signup_endpoint(payload: SignupRequest, request: Request, response: Re
         raise HTTPException(status_code=500, detail=f"Failed to create account: {e}")
 
 @app.post("/api/auth/login")
-async def login_endpoint(payload: LoginRequest, request: Request, response: Response):
+async def login_endpoint(payload: LoginRequest, request: Request, response: Response, background_tasks: BackgroundTasks):
     """
     Requirement 1 & 2: User login with argon2 password verification,
     secure sessions (httpOnly, SameSite, Secure in production), and rate limiting.
@@ -391,11 +408,14 @@ async def login_endpoint(payload: LoginRequest, request: Request, response: Resp
     check_endpoint_rate_limits(request)
     client_ip = get_client_ip(request)
     try:
-        user = db.authenticate_user(payload.email, payload.password, client_ip=client_ip)
+        if getattr(db, "is_sqlite", False):
+            user = db.authenticate_user(payload.email, payload.password, client_ip=client_ip)
+        else:
+            user = await asyncio.to_thread(db.authenticate_user, payload.email, payload.password, client_ip=client_ip)
         if not user.get("is_verified"):
             # Resend verification email to ensure user can confirm immediately
-            tok = db.create_email_verification_token(user["id"])
-            resent = bool(email_service.send_verification_email(user["email"], tok)) if tok else False
+            tok = db.create_email_verification_token(user["id"]) if getattr(db, "is_sqlite", False) else await asyncio.to_thread(db.create_email_verification_token, user["id"])
+            resent = bool(await asyncio.to_thread(email_service.send_verification_email, user["email"], tok)) if tok else False
             raise HTTPException(
                 status_code=403,
                 detail=(
@@ -405,7 +425,7 @@ async def login_endpoint(payload: LoginRequest, request: Request, response: Resp
                 ),
             )
 
-        token = db.create_session(user["id"])
+        token = db.create_session(user["id"]) if getattr(db, "is_sqlite", False) else await asyncio.to_thread(db.create_session, user["id"])
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
             value=token,
@@ -416,15 +436,15 @@ async def login_endpoint(payload: LoginRequest, request: Request, response: Resp
             path="/"
         )
 
-        # Step 17 Item 5: Security alert for login from a new device
+        # Step 17 Item 5: Security alert for login from a new device (non-blocking background task)
         dev_id = request.headers.get("x-device-id")
         if dev_id:
-            user_devs = db.get_user_devices(user["id"])
+            user_devs = db.get_user_devices(user["id"]) if getattr(db, "is_sqlite", False) else await asyncio.to_thread(db.get_user_devices, user["id"])
             known_dev_ids = {d.get("device_id") for d in user_devs}
             if dev_id not in known_dev_ids:
                 dev_name = request.headers.get("x-device-name", "New Device")
                 dev_platform = request.headers.get("x-device-platform", "Unknown Platform")
-                email_service.send_security_alert_new_login(user["email"], dev_name, dev_platform, client_ip)
+                background_tasks.add_task(email_service.send_security_alert_new_login, user["email"], dev_name, dev_platform, client_ip)
 
         return {
             "success": True,
@@ -665,16 +685,16 @@ async def get_messages_endpoint(user: dict = Depends(get_current_user)):
 _user_chat_locks: dict = {}
 
 @app.post("/api/chat")
-async def chat_endpoint(payload: ChatRequest, request: Request, user: dict = Depends(get_current_user)):
+async def chat_endpoint(payload: ChatRequest, request: Request, user: dict = Depends(get_current_user), background_tasks: BackgroundTasks = None):
     user_id = user["id"]
     if user_id not in _user_chat_locks:
         _user_chat_locks[user_id] = asyncio.Lock()
     user_lock = _user_chat_locks[user_id]
 
     async with user_lock:
-        return await _handle_chat_message(payload, request, user)
+        return await _handle_chat_message(payload, request, user, background_tasks=background_tasks)
 
-async def _handle_chat_message(payload: ChatRequest, request: Request, user: dict):
+async def _handle_chat_message(payload: ChatRequest, request: Request, user: dict, background_tasks: BackgroundTasks = None):
     user_id = user["id"]
     user_msg = payload.message.strip()
 
@@ -694,9 +714,13 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             "proposal": None
         })
 
-    # Requirement 4: Per-user daily AI message limit and global cost cap kill switch
-    user_today = db.get_user_today_message_count(user_id)
-    global_today = db.get_global_today_message_count()
+    # Batch 1: Run daily quota counts + single pending-action lookup + emergency_stopped check concurrently!
+    user_today, global_today, pending_act, was_stopped = await _run_db_reads(
+        (db.get_user_today_message_count, user_id),
+        (db.get_global_today_message_count,),
+        (db.get_pending_action, user_id),
+        (db.get_emergency_stopped, user_id),
+    )
     allowed, friendly_notice = check_ai_usage_caps(user_today, global_today)
     if not allowed:
         db.save_message(user_id, "user", user_msg)
@@ -726,12 +750,32 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         })
 
     # If stopped previously and user sends a normal message, automatically resume
-    if db.get_emergency_stopped(user_id):
+    if was_stopped:
         db.set_emergency_stopped(user_id, False)
         db.log_audit(user_id, "STOP_RESUMED", "Chat resumed by normal message.")
 
+    # Resolve pending task action / proposal / memory action from single DB lookup (0 extra trips!)
+    pending_task_act = None
+    pending_task = None
+    pending_mem = pending_act
+    if pending_act:
+        act_type = pending_act.get("action_type")
+        if act_type in ("task_complete", "task_delete"):
+            pending_task_act = {
+                "id": pending_act["id"],
+                "action_type": act_type,
+                "task_id": pending_act.get("target_id"),
+                "task_title": pending_act.get("target_text"),
+            }
+        elif act_type == "create_task":
+            try:
+                p_data = json.loads(pending_act["details"])
+                p_data["proposal_id"] = pending_act["id"]
+                pending_task = p_data
+            except Exception:
+                pending_task = None
+
     # 1. Check for pending task action confirmation in chat (complete or delete)
-    pending_task_act = db.get_pending_task_action(user_id)
     if pending_task_act:
         lower_msg = user_msg.lower()
         is_confirm = bool(re.search(r"^(yes|yeah|yep|yup|confirm|sure|mark\s+it|do\s+it|delete\s+it|remove\s+it|please\s+do)\b", lower_msg))
@@ -766,7 +810,6 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             db.cancel_pending_task_action(user_id, reason="Superseded by new message")
 
     # 2. Check for pending task proposal confirmation in chat ("confirm", "yes", "save it" / "cancel", "no")
-    pending_task = db.get_pending_proposal(user_id)
     if pending_task:
         lower_msg = user_msg.lower()
         is_task_confirm = bool(re.search(r"^(yes|yeah|yep|yup|confirm|sure|save\s+it|save\s+task|please\s+do|do\s+it|add\s+it)\b", lower_msg))
@@ -798,7 +841,6 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             db.cancel_pending_proposal(user_id, reason="Superseded by new message")
 
     # 3. Check for pending memory fact deletion confirmation
-    pending_mem = db.get_pending_action(user_id)
     if pending_mem and pending_mem["action_type"] == "forget_fact":
         lower_msg = user_msg.lower()
         is_yes = bool(re.search(r"^(yes|yeah|yep|yup|sure|ok|okay|confirm|please|do it|forget it|delete it|ha|haan|yes please|definitely|go ahead)\b", lower_msg))
@@ -865,35 +907,44 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             db.clear_pending_action(user_id)
 
     # 4. Agent Tool-Calling Loop (Step C1)
-    # All intent detection (tasks, facts, device commands, web search) is now handled
-    # by the AI agent through tool calling instead of regex/if-else chains.
-    db.save_message(user_id, "user", user_msg)
-    db.log_audit(user_id, "CHAT_MESSAGE", f"User sent: '{user_msg[:80]}...'")
+    # Batch 2: Fetch prior chat history, saved facts, devices, and user settings concurrently BEFORE saving new turn!
+    recent_history, current_facts, all_user_devs, all_settings = await _run_db_reads(
+        (db.get_recent_messages, user_id, 10),
+        (db.get_all_facts, user_id),
+        (db.get_user_devices, user_id),
+        (db.get_all_settings, user_id),
+    )
 
-    recent_history = db.get_recent_messages(user_id, limit=20)
-    current_facts = db.get_all_facts(user_id)
+    if background_tasks is not None:
+        background_tasks.add_task(db.log_audit, user_id, "CHAT_MESSAGE", f"User sent: '{user_msg[:80]}...'")
+    else:
+        db.log_audit(user_id, "CHAT_MESSAGE", f"User sent: '{user_msg[:80]}...'")
 
-    # Resolve user timezone
+    # Resolve user timezone (only persist to DB if changed — avoids redundant write on every message!)
     offset = payload.tz_offset_minutes if payload.tz_offset_minutes is not None else payload.tz_offset
-    user_tz = payload.timezone or user.get("timezone") or db.get_setting(user_id, "timezone", None)
-    if offset == -330 and (not user_tz or user_tz == "UTC"):
-        user_tz = "Asia/Kolkata"
+    stored_tz = (all_settings or {}).get("timezone")
+    user_tz = payload.timezone or user.get("timezone") or stored_tz
+    desired_tz_to_save = None
+    if payload.timezone:
+        desired_tz_to_save = payload.timezone
+    elif offset == -330:
+        if not user_tz or user_tz == "UTC":
+            user_tz = "Asia/Kolkata"
+        desired_tz_to_save = "Asia/Kolkata"
     elif not user_tz:
         user_tz = "UTC"
 
-    if payload.timezone:
-        try:
-            db.set_setting(user_id, "timezone", payload.timezone)
-        except Exception:
-            pass
-    elif offset == -330:
-        try:
-            db.set_setting(user_id, "timezone", "Asia/Kolkata")
-        except Exception:
-            pass
+    if desired_tz_to_save and desired_tz_to_save != stored_tz:
+        if background_tasks is not None:
+            background_tasks.add_task(db.set_setting, user_id, "timezone", desired_tz_to_save)
+        else:
+            try:
+                db.set_setting(user_id, "timezone", desired_tz_to_save)
+            except Exception:
+                pass
 
     # Build annotated device list for agent context (strictly active devices only)
-    user_devices_list = [d for d in db.get_user_devices(user_id) if d.get("status") not in ("revoked", "removed")]
+    user_devices_list = [d for d in (all_user_devs or []) if d.get("status") not in ("revoked", "removed")]
     annotated_devs = []
     for d in user_devices_list:
         is_onl = relay_manager.is_device_connected(user_id, d.get("device_id"))
@@ -907,20 +958,35 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             "battery": tel.get("battery") if tel else None,
         })
 
-    # Run the agent loop
+    # Run user-message DB insert alongside the AI agent loop on pooled DBs (sequential on SQLite)
     try:
         from app.agent_loop import run_agent_loop
-        agent_result = await run_agent_loop(
+        active_prov = (all_settings or {}).get("active_ai_provider", "auto")
+        agent_coro = run_agent_loop(
             user_id=user_id,
             user_message=user_msg,
-            chat_history=recent_history[:-1],
+            chat_history=recent_history,
             remembered_facts=current_facts,
             user_devices=annotated_devs,
             user_timezone=user_tz,
             user_email=user.get("email", ""),
             db_module=db,
             relay_manager=relay_manager,
+            active_provider=active_prov,
         )
+        if getattr(db, "is_sqlite", False):
+            db.save_message(user_id, "user", user_msg)
+            agent_result = await agent_coro
+        else:
+            save_res, agent_result = await asyncio.gather(
+                asyncio.to_thread(db.save_message, user_id, "user", user_msg),
+                agent_coro,
+                return_exceptions=True,
+            )
+            if isinstance(save_res, BaseException):
+                logger.warning(f"Failed saving user message in parallel: {save_res}")
+            if isinstance(agent_result, BaseException):
+                raise agent_result
     except Exception as e:
         logger.error(f"Agent loop error: {e}", exc_info=True)
         fallback_reply = "I had trouble reaching my AI brain just now. Please try again or tap Retry 🐘"
@@ -933,7 +999,10 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         })
 
     ai_reply = agent_result.reply
-    db.save_message(user_id, "assistant", ai_reply)
+    if getattr(db, "is_sqlite", False):
+        db.save_message(user_id, "assistant", ai_reply)
+    else:
+        await asyncio.to_thread(db.save_message, user_id, "assistant", ai_reply)
 
     # Build proposal object for the frontend (if the agent created a task proposal)
     task_proposal_obj = agent_result.proposal
@@ -2975,9 +3044,10 @@ async def health_check():
     Requirement 2 & 7: Production health check and monitoring endpoint.
     Used by Render zero-downtime deploys and 15-minute keep-alive cron jobs.
     """
-    db_connected = db.ping_database()
-
-    global_ai_count = db.get_global_today_message_count()
+    db_connected, global_ai_count = await _run_db_reads(
+        (db.ping_database,),
+        (db.get_global_today_message_count,),
+    )
     global_ai_cap = get_daily_global_ai_limit()
     ai_cap_reached = global_ai_count >= global_ai_cap
 

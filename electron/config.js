@@ -19,6 +19,12 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.33': [
+      '⚡ Faster AI replies, signup, and login via async email dispatch, parallel Safe Data Vault reads, and persistent LLM connections',
+      '📱 Native phone keyboard restored in Android app (full emoji bar, suggestions, and proper send key)',
+      '📧 Reliable verification emails via Brevo HTTPS API with honest delivery status checks',
+      '🌐 New 3D SINBHA website & Playground at sinbha.vercel.app with direct branded downloads'
+    ],
     '1.4.32': [
       '🛡️ Full command parity across Windows & Android (type_text, send_note, find_installed_app, emergency_stop, get_device_status)',
       '🚀 Real background-aware Android launch route ladder (overlay, accessibility, full-screen intent, tap fallback)',

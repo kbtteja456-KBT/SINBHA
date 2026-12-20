@@ -159,6 +159,8 @@ def init_db() -> None:
 
     db.messages.create_index([("id", ASCENDING)], unique=True)
     db.messages.create_index([("user_id", ASCENDING), ("timestamp", DESCENDING)])
+    db.messages.create_index([("role", ASCENDING), ("timestamp", DESCENDING)])
+    db.messages.create_index([("user_id", ASCENDING), ("role", ASCENDING), ("timestamp", DESCENDING)])
 
     db.tasks.create_index([("id", ASCENDING)], unique=True)
     db.tasks.create_index([("user_id", ASCENDING), ("status", ASCENDING)])
@@ -171,7 +173,7 @@ def init_db() -> None:
     db.audit_log.create_index([("user_id", ASCENDING), ("timestamp", DESCENDING)])
 
     db.pending_actions.create_index([("id", ASCENDING)], unique=True)
-    db.pending_actions.create_index([("user_id", ASCENDING)])
+    db.pending_actions.create_index([("user_id", ASCENDING), ("id", DESCENDING)])
 
     db.devices.create_index([("id", ASCENDING)], unique=True)
     db.devices.create_index([("device_id", ASCENDING)], unique=True)
@@ -291,11 +293,10 @@ def create_user(
         raise ValueError("You must agree to the Terms and Privacy Policy.")
 
     db = get_db()
-    if db.users.find_one({"email": clean_email}):
+    if db.users.find_one({"email": clean_email}, {"_id": 1}):
         raise ValueError("An account with this email already exists. Please log in.")
 
-    total_users = db.users.count_documents({})
-    is_first_user = (total_users == 0)
+    is_first_user = (db.users.find_one({}, {"_id": 1}) is None)
     is_admin = 1 if is_first_user else 0
     now = utc_now()
     verify_token = secrets.token_urlsafe(32) if not is_verified else None
@@ -334,8 +335,9 @@ def create_user(
         "timezone": timezone_name or "UTC",
         "web_search_enabled": "true",
     }
-    for k, v in defaults.items():
-        set_setting(user_id, k, v)
+    db.user_settings.insert_many(
+        [{"user_id": user_id, "key": k, "value": str(v), "updated_at": now} for k, v in defaults.items()]
+    )
 
     log_audit(user_id, "USER_SIGNUP", f"New account registered: '{clean_email}' (Admin: {bool(is_admin)})")
     if is_first_user:
@@ -354,26 +356,28 @@ def create_user(
 
 def authenticate_user(email: str, password: str, client_ip: str = "") -> dict:
     clean_email = email.strip().lower()
-    is_locked, secs = check_login_rate_limit(clean_email)
-    if is_locked:
-        mins = max(1, (secs + 59) // 60)
-        raise ValueError(f"Too many failed login attempts. Please try again after {mins} minutes.")
-    if client_ip:
-        is_locked_ip, secs_ip = check_login_rate_limit(client_ip)
-        if is_locked_ip:
-            mins_ip = max(1, (secs_ip + 59) // 60)
-            raise ValueError(f"Too many failed attempts from your connection. Please wait {mins_ip} minutes.")
+    clean_ip = (client_ip or "").strip().lower()
+    ids = [clean_email] + ([clean_ip] if clean_ip and clean_ip != clean_email else [])
+    db = get_db()
+    attempt_docs = list(db.login_attempts.find({"identifier": {"$in": ids}}))
+    now = utc_now()
+    for att in attempt_docs:
+        locked = _as_utc(att.get("locked_until"))
+        if locked and now < locked:
+            mins = max(1, (max(1, int((locked - now).total_seconds())) + 59) // 60)
+            if att.get("identifier") == clean_ip and clean_ip != clean_email:
+                raise ValueError(f"Too many failed attempts from your connection. Please wait {mins} minutes.")
+            raise ValueError(f"Too many failed login attempts. Please try again after {mins} minutes.")
 
-    user = get_db().users.find_one({"email": clean_email})
+    user = db.users.find_one({"email": clean_email})
     if not user or not verify_password(user["password_hash"], password):
         record_failed_login(clean_email)
         if client_ip:
             record_failed_login(client_ip)
         raise ValueError("Invalid email or password.")
 
-    clear_failed_logins(clean_email)
-    if client_ip:
-        clear_failed_logins(client_ip)
+    if attempt_docs:
+        db.login_attempts.delete_many({"identifier": {"$in": ids}})
 
     log_audit(user["id"], "USER_LOGIN", f"User '{clean_email}' successfully logged in.")
     return {
