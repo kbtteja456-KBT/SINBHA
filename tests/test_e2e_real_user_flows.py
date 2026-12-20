@@ -213,7 +213,7 @@ def test_email_service_no_hardcoded_secret_and_supports_resend():
 
     mock_resp = MagicMock()
     mock_resp.status_code = 200
-    with patch.dict(os.environ, {"RESEND_API_KEY": "re_test_dummy_key", "MOCK_EMAIL": "false", "PYTEST_CURRENT_TEST": ""}, clear=False), \
+    with patch.dict(os.environ, {"BREVO_API_KEY": "", "RESEND_API_KEY": "re_test_dummy_key", "MOCK_EMAIL": "false", "PYTEST_CURRENT_TEST": ""}, clear=False), \
          patch("sys.modules", {k: v for k, v in __import__("sys").modules.items() if k != "pytest"}), \
          patch("httpx.post", return_value=mock_resp) as mock_post:
         ok = email_service.send_email_sync("user@example.com", "Test", "Hello world")

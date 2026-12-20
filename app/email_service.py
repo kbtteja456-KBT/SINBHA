@@ -58,13 +58,19 @@ def send_email_sync(
     smtp_port = int(os.getenv("SMTP_PORT", "587").strip())
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_pass = os.getenv("SMTP_PASS", "").strip().replace(" ", "")
+    brevo_api_key = os.getenv("BREVO_API_KEY", "").strip()
+    brevo_from = (
+        os.getenv("BREVO_FROM_EMAIL", "").strip()
+        or os.getenv("SMTP_FROM_EMAIL", "").strip()
+        or smtp_user
+    )
     resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
     from_name = os.getenv("SMTP_FROM_NAME", "SINBHA Companion").strip()
     from_email = os.getenv("SMTP_FROM_EMAIL", smtp_user or "onboarding@resend.dev").strip()
 
     email_record = {
         "to": to_email,
-        "from": f"{from_name} <{from_email}>",
+        "from": f"{from_name} <{brevo_from or from_email}>",
         "subject": subject,
         "text": text_content,
         "html": html_content,
@@ -72,15 +78,50 @@ def send_email_sync(
     }
     _outbox.append(email_record)
 
-    # Step 1C Item 2: In tests or offline dev mode, NEVER use real SMTP/Resend credentials
+    # Step 1C Item 2: In tests or offline dev mode, NEVER use real SMTP/API credentials
     import sys
-    is_test = "pytest" in sys.modules or bool(os.getenv("PYTEST_CURRENT_TEST")) or os.getenv("MOCK_EMAIL", "").lower() == "true"
-    if is_test or (not resend_api_key and (not smtp_user or not smtp_pass)):
+    is_test = (
+        ("pytest" in sys.modules or bool(os.getenv("PYTEST_CURRENT_TEST")) or os.getenv("MOCK_EMAIL", "").lower() == "true")
+        and os.getenv("ALLOW_REAL_EMAIL_TEST", "").lower() != "true"
+    )
+    has_brevo = bool(brevo_api_key and brevo_from and "your_brevo_api_key" not in brevo_api_key)
+    has_resend = bool(resend_api_key and "your_resend_api_key" not in resend_api_key)
+    has_smtp = bool(smtp_user and smtp_pass)
+    if is_test or (not has_brevo and not has_resend and not has_smtp):
         print(f"[EMAIL SERVICE - DEV/OFFLINE] To: {to_email} | Subject: '{subject}' | Recorded to outbox.")
         return True
 
-    # Prefer Resend HTTPS API when configured (works even when Render blocks outbound SMTP ports 587/465)
-    if resend_api_key and "your_resend_api_key" not in resend_api_key:
+    # Priority 1: Brevo HTTPS API (works on Render Free without SMTP ports or a custom domain)
+    if has_brevo:
+        try:
+            import httpx
+            brevo_payload: Dict[str, Any] = {
+                "sender": {"name": from_name, "email": brevo_from},
+                "to": [{"email": to_email}],
+                "subject": subject,
+                "textContent": text_content,
+            }
+            if html_content:
+                brevo_payload["htmlContent"] = html_content
+            resp = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": brevo_api_key,
+                    "Content-Type": "application/json",
+                    "accept": "application/json",
+                },
+                json=brevo_payload,
+                timeout=12.0,
+            )
+            if 200 <= resp.status_code < 300:
+                print(f"[EMAIL SERVICE - BREVO] Successfully sent email to {to_email}: '{subject}'")
+                return True
+            print(f"[EMAIL SERVICE - BREVO WARN] HTTP {resp.status_code} sending to {to_email}: {resp.text[:200]}")
+        except Exception as e_brevo:
+            print(f"[EMAIL SERVICE - BREVO WARN] Error sending to {to_email}: {e_brevo}")
+
+    # Priority 2: Resend HTTPS API (requires verified custom domain for external recipients)
+    if has_resend:
         try:
             import httpx
             resend_from = os.getenv("RESEND_FROM_EMAIL", "").strip() or f"{from_name} <onboarding@resend.dev>"
@@ -104,12 +145,12 @@ def send_email_sync(
             if 200 <= resp.status_code < 300:
                 print(f"[EMAIL SERVICE - RESEND] Successfully sent email to {to_email}: '{subject}'")
                 return True
-            print(f"[EMAIL SERVICE - RESEND WARN] HTTP {resp.status_code} sending to {to_email}; falling back to SMTP if configured.")
+            print(f"[EMAIL SERVICE - RESEND WARN] HTTP {resp.status_code} sending to {to_email}: {resp.text[:200]}")
         except Exception as e_resend:
-            print(f"[EMAIL SERVICE - RESEND WARN] Error sending to {to_email}: {e_resend}; falling back to SMTP if configured.")
+            print(f"[EMAIL SERVICE - RESEND WARN] Error sending to {to_email}: {e_resend}")
 
-    if not smtp_user or not smtp_pass:
-        print(f"[EMAIL SERVICE ERROR] Resend failed and SMTP credentials are not configured for {to_email}.")
+    if not has_smtp:
+        print(f"[EMAIL SERVICE ERROR] All configured HTTP email providers failed and SMTP credentials are absent for {to_email}.")
         return False
 
     # Real SMTP send via configured provider (e.g. Gmail with App Password)

@@ -360,3 +360,54 @@ def test_encryption_design_retains_chat_history_after_password_reset():
     retrieved_fact = next((f for f in facts if f["id"] == fact_id), None)
     assert retrieved_fact is not None
     assert retrieved_fact["fact"] == secret_memory_fact
+
+
+def test_brevo_http_provider_and_honest_signup_failure(monkeypatch):
+    """
+    Brevo HTTPS provider sends with verified sender over port 443, and signup
+    reports email_sent=False honestly if email delivery fails instead of lying.
+    """
+    import httpx
+    captured = {}
+
+    class DummyResp:
+        status_code = 201
+        text = '{"messageId":"<demo@brevo>"}'
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return DummyResp()
+
+    monkeypatch.setenv("BREVO_API_KEY", "xkeysib-dummy-test-key")
+    monkeypatch.setenv("BREVO_FROM_EMAIL", "sender@example.com")
+    monkeypatch.setenv("ALLOW_REAL_EMAIL_TEST", "true")
+    monkeypatch.setattr(httpx, "post", fake_post)
+
+    ok = email_service.send_email_sync(
+        to_email="friend@example.com",
+        subject="Verify your SINBHA account",
+        text_content="Click here",
+        html_content="<p>Click here</p>",
+    )
+    assert ok is True
+    assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert captured["headers"]["api-key"] == "xkeysib-dummy-test-key"
+    assert captured["json"]["sender"]["email"] == "sender@example.com"
+    assert captured["json"]["to"][0]["email"] == "friend@example.com"
+
+    monkeypatch.delenv("ALLOW_REAL_EMAIL_TEST", raising=False)
+    monkeypatch.setattr(email_service, "send_verification_email", lambda *a, **kw: False)
+    email = f"fail_mail_{int(time.time()*1000)}@sinbha.local"
+    res = client.post("/api/auth/signup", json={
+        "email": email,
+        "password": "StrongPass123!",
+        "is_18": True,
+        "agreed_terms": True,
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert body["requires_verification"] is True
+    assert body["email_sent"] is False
+    assert "could not deliver" in body["message"].lower()

@@ -2404,13 +2404,16 @@ document.addEventListener("DOMContentLoaded", () => {
             signupForm.parentNode.insertBefore(noticeEl, signupForm.nextSibling);
           }
           noticeEl.style.display = "block";
+          const emailSent = data.email_sent !== false;
           noticeEl.innerHTML = `
             <div style="background: #fffaf5; border: 1px solid #fed7aa; border-radius: 12px; padding: 24px; text-align: center; margin-top: 15px;">
-              <div style="font-size: 36px; margin-bottom: 8px;">🐘✉️</div>
-              <h3 style="color: #ea580c; margin-bottom: 8px; font-size: 1.15rem;">Check Your Email</h3>
+              <div style="font-size: 36px; margin-bottom: 8px;">${emailSent ? "🐘✉️" : "🐘⚠️"}</div>
+              <h3 style="color: #ea580c; margin-bottom: 8px; font-size: 1.15rem;">${emailSent ? "Check Your Email" : "Email Delivery Delayed"}</h3>
               <p style="color: #431407; font-size: 0.92rem; line-height: 1.5; margin-bottom: 16px;">
-                We sent a confirmation link to <strong>${escapeHtml(email)}</strong>.<br/>
-                Please click the link in your email to confirm your account and start chatting with SINBHA!
+                ${emailSent
+                  ? `We sent a confirmation link to <strong>${escapeHtml(email)}</strong>.<br/>Please click the link in your email to confirm your account and start chatting with SINBHA!`
+                  : `Your account for <strong>${escapeHtml(email)}</strong> was created, but we could not send the confirmation email right now.<br/>Tap <strong>Go to Log In</strong> and enter your details in a moment to resend the link.`
+                }
               </p>
               <button type="button" id="backToLoginFromVerifyBtn" class="primary-btn" style="width: 100%; padding: 10px; border-radius: 8px; font-weight: 600;">Go to Log In 🐘</button>
             </div>

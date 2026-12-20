@@ -355,19 +355,25 @@ async def signup_endpoint(payload: SignupRequest, request: Request, response: Re
             is_verified=False,
         )
         # Send verification email with expiring link
+        email_sent = False
         if user.get("verification_token"):
-            email_service.send_verification_email(user["email"], user["verification_token"])
+            email_sent = bool(email_service.send_verification_email(user["email"], user["verification_token"]))
 
         # Do NOT auto-login without email confirmation!
         return {
             "success": True,
             "requires_verification": True,
+            "email_sent": email_sent,
             "user": {
                 "id": user["id"],
                 "email": user["email"],
                 "is_verified": False
             },
-            "message": "Account created! 🐘 Please check your email to confirm your account and start chatting."
+            "message": (
+                "Account created! 🐘 Please check your email to confirm your account and start chatting."
+                if email_sent else
+                "Account created, but we could not deliver the verification email right now. Please tap Log In in a moment to resend the link."
+            ),
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -389,11 +395,14 @@ async def login_endpoint(payload: LoginRequest, request: Request, response: Resp
         if not user.get("is_verified"):
             # Resend verification email to ensure user can confirm immediately
             tok = db.create_email_verification_token(user["id"])
-            if tok:
-                email_service.send_verification_email(user["email"], tok)
+            resent = bool(email_service.send_verification_email(user["email"], tok)) if tok else False
             raise HTTPException(
                 status_code=403,
-                detail="Please confirm your email address before logging in. We have sent a confirmation link to your inbox."
+                detail=(
+                    "Please confirm your email address before logging in. We have sent a confirmation link to your inbox."
+                    if resent else
+                    "Please confirm your email address before logging in. (Verification email could not be delivered right now — please try again shortly.)"
+                ),
             )
 
         token = db.create_session(user["id"])
