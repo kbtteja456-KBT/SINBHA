@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.37': [
+      '🦜 Assistive Left-Edge Quetzal Bird (Phone & Laptop): tucks slightly into the left edge with gentle semi-transparency so watching videos is never disturbed',
+      '💬 Tap/Click to pop out slightly and open Quick Text right beside the bird — auto-tucks back softly after ~5.5 seconds of inactivity',
+      '✋ Fully movable overlay: drag the bird to any spot along your screen; reminders still fly cleanly out and return to your left perch on Done or Snooze'
+    ],
     '1.4.36': [
       '🦜 Fixed Windows top-right Quetzal Quick-Text click handler so tapping the perched bird opens inline chat reliably',
       '📱 Fixed Android Quick-Chat timezone & cookie fallback so reminder times & chat replies work cleanly from the top-right bird'

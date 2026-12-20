@@ -20,7 +20,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -70,10 +72,19 @@ class OverlayBirdService : Service() {
     private var windowParams: WindowManager.LayoutParams? = null
 
     private var flightAnimator: ValueAnimator? = null
+    private var perchSlideAnimator: ValueAnimator? = null
     private var flapHandler: Handler? = null
     private var flapIndex = 0
     private var isQuickChatOpen = false
     private var isReminderActive = false
+    private var isEdgeTucked = true
+    private var customPerchY = -1
+    private val idleTuckHandler = Handler(Looper.getMainLooper())
+    private val idleTuckRunnable = Runnable {
+        if (!isReminderActive) {
+            tuckToLeftEdge()
+        }
+    }
 
     private val flapSprites = arrayOf(
         R.drawable.bird_wings_up,
@@ -205,18 +216,58 @@ class OverlayBirdService : Service() {
         return Pair(displayMetrics.widthPixels, displayMetrics.heightPixels)
     }
 
+    private fun getLeftPerchY(screenHeight: Int, density: Float): Int {
+        val maxY = (screenHeight - (100 * density).toInt()).coerceAtLeast((84 * density).toInt())
+        val base = if (customPerchY > 0) customPerchY else (84 * density).toInt()
+        return base.coerceIn((48 * density).toInt(), maxY)
+    }
+
+    private fun clearIdleTuckTimer() {
+        idleTuckHandler.removeCallbacks(idleTuckRunnable)
+    }
+
+    private fun scheduleIdleTuckTimer() {
+        clearIdleTuckTimer()
+        idleTuckHandler.postDelayed(idleTuckRunnable, 5500L)
+    }
+
+    private fun animatePerchTo(targetX: Int, targetY: Int, targetAlpha: Float) {
+        val params = windowParams ?: return
+        val startX = params.x
+        val startY = params.y
+        val birdIv = birdImageView
+        val startAlpha = birdIv?.alpha ?: targetAlpha
+        perchSlideAnimator?.cancel()
+        perchSlideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 280L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                val t = anim.animatedValue as Float
+                params.x = (startX + t * (targetX - startX)).toInt()
+                params.y = (startY + t * (targetY - startY)).toInt()
+                birdIv?.alpha = startAlpha + t * (targetAlpha - startAlpha)
+                try {
+                    rootView?.let { windowManager.updateViewLayout(it, params) }
+                } catch (_: Exception) {}
+            }
+            start()
+        }
+    }
+
     private fun showIdlePerchedBird() {
         removeOverlayView()
+        clearIdleTuckTimer()
         isReminderActive = false
         isQuickChatOpen = false
+        isEdgeTucked = true
         currentTaskId = -1
 
-        val (screenWidth, _) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
-        val birdWidth = (60 * density).toInt()
-        val birdHeight = (86 * density).toInt()
-        val perchX = (screenWidth - birdWidth - (10 * density).toInt()).coerceAtLeast(16)
-        val perchY = (64 * density).toInt()
+        val birdWidth = (62 * density).toInt()
+        val birdHeight = (88 * density).toInt()
+        val tuckedX = -(18 * density).toInt()
+        val perchY = getLeftPerchY(screenHeight, density)
 
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -235,7 +286,7 @@ class OverlayBirdService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = perchX
+            x = tuckedX
             y = perchY
         }
 
@@ -245,8 +296,9 @@ class OverlayBirdService : Service() {
             id = View.generateViewId()
             scaleType = ImageView.ScaleType.FIT_CENTER
             setImageResource(R.drawable.bird_landed)
+            alpha = 0.50f
             layoutParams = FrameLayout.LayoutParams(birdWidth, birdHeight).apply {
-                gravity = Gravity.TOP or Gravity.END
+                gravity = Gravity.TOP or Gravity.START
             }
         }
         birdImageView = birdIv
@@ -371,6 +423,13 @@ class OverlayBirdService : Service() {
                     false
                 }
             }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    scheduleIdleTuckTimer()
+                }
+                override fun afterTextChanged(s: Editable?) {}
+            })
         }
         qcInputEditText = inputEt
 
@@ -430,48 +489,63 @@ class OverlayBirdService : Service() {
         }
     }
 
+    private fun tuckToLeftEdge() {
+        clearIdleTuckTimer()
+        if (isQuickChatOpen) {
+            isQuickChatOpen = false
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            qcInputEditText?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
+            quickChatLayout?.visibility = View.GONE
+        }
+        val params = windowParams ?: return
+        val (_, screenHeight) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+        val tuckedX = -(18 * density).toInt()
+        val perchY = getLeftPerchY(screenHeight, density)
+        isEdgeTucked = true
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        try {
+            rootView?.let { windowManager.updateViewLayout(it, params) }
+        } catch (_: Exception) {}
+        animatePerchTo(tuckedX, perchY, 0.50f)
+    }
+
     private fun openQuickChat() {
         val params = windowParams ?: return
         val card = quickChatLayout ?: return
-        val (screenWidth, _) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
+        val poppedX = (12 * density).toInt()
+        val maxOpenY = (screenHeight - (380 * density).toInt()).coerceAtLeast((48 * density).toInt())
+        val openY = getLeftPerchY(screenHeight, density).coerceAtMost(maxOpenY)
 
+        clearIdleTuckTimer()
         isQuickChatOpen = true
+        isEdgeTucked = false
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        params.x = (screenWidth - (304 * density).toInt()).coerceAtLeast(12)
         card.visibility = View.VISIBLE
         try {
             rootView?.let { windowManager.updateViewLayout(it, params) }
         } catch (_: Exception) {}
+        animatePerchTo(poppedX, openY, 1.0f)
+        scheduleIdleTuckTimer()
 
         qcInputEditText?.postDelayed({
             qcInputEditText?.requestFocus()
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(qcInputEditText, InputMethodManager.SHOW_IMPLICIT)
-        }, 120)
+        }, 140)
     }
 
     private fun closeQuickChat() {
-        if (!isQuickChatOpen) return
-        isQuickChatOpen = false
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        qcInputEditText?.let { imm?.hideSoftInputFromWindow(it.windowToken, 0) }
-        quickChatLayout?.visibility = View.GONE
-
-        val params = windowParams ?: return
-        val (screenWidth, _) = getScreenDimensions()
-        val density = resources.displayMetrics.density
-        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        params.x = (screenWidth - (70 * density).toInt()).coerceAtLeast(16)
-        try {
-            rootView?.let { windowManager.updateViewLayout(it, params) }
-        } catch (_: Exception) {}
+        tuckToLeftEdge()
     }
 
     private fun sendQuickChatInput() {
         val et = qcInputEditText ?: return
         val msg = et.text?.toString()?.trim() ?: ""
         if (msg.isEmpty()) return
+        scheduleIdleTuckTimer()
         et.setText("")
         appendQuickChatMessage(msg, isUser = true)
         qcSendButton?.isEnabled = false
@@ -500,15 +574,18 @@ class OverlayBirdService : Service() {
                 else -> pendingTv.text = "Error: ${res.optString("error", "Request failed")}"
             }
             qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
+            scheduleIdleTuckTimer()
         }
     }
 
     private fun showOverlayBird() {
         removeOverlayView()
+        clearIdleTuckTimer()
         isReminderActive = true
         isQuickChatOpen = false
+        isEdgeTucked = false
 
-        val (screenWidth, screenHeight) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
 
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -518,8 +595,8 @@ class OverlayBirdService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val perchStartX = (screenWidth - (86 * density).toInt()).coerceAtLeast(24)
-        val perchStartY = (64 * density).toInt()
+        val perchStartX = -(16 * density).toInt()
+        val perchStartY = getLeftPerchY(screenHeight, density)
 
         // Tightly bounds view to prevent blocking clicks anywhere else
         windowParams = WindowManager.LayoutParams(
@@ -833,6 +910,8 @@ class OverlayBirdService : Service() {
                     val dy = event.rawY - touchY
                     if (hypot(dx.toDouble(), dy.toDouble()) > 12.0) {
                         hasDragged = true
+                        clearIdleTuckTimer()
+                        birdImageView?.alpha = 1.0f
                         params.x = initialX + dx.toInt()
                         params.y = initialY + dy.toInt()
                         try {
@@ -844,6 +923,11 @@ class OverlayBirdService : Service() {
                 MotionEvent.ACTION_UP -> {
                     if (!hasDragged) {
                         onTap?.invoke()
+                    } else if (!isReminderActive) {
+                        val (_, sh) = getScreenDimensions()
+                        val density = resources.displayMetrics.density
+                        customPerchY = params.y.coerceIn((48 * density).toInt(), (sh - (100 * density).toInt()).coerceAtLeast(100))
+                        scheduleIdleTuckTimer()
                     }
                     true
                 }
@@ -890,12 +974,12 @@ class OverlayBirdService : Service() {
     }
 
     private fun startCurvedFlightAnimation(screenWidth: Int, screenHeight: Int, density: Float) {
-        val startX = (screenWidth - (86 * density)).coerceAtLeast(24f)
-        val startY = (64 * density)
+        val startX = -(16 * density)
+        val startY = getLeftPerchY(screenHeight, density).toFloat()
         val targetX = (screenWidth - (255 * density)).coerceAtLeast(20f)
         val targetY = (screenHeight * 0.20).toFloat()
-        val controlX = (screenWidth * 0.22).toFloat()
-        val controlY = (screenHeight * 0.14).toFloat()
+        val controlX = (screenWidth * 0.45).toFloat()
+        val controlY = (screenHeight * 0.10).toFloat()
 
         flightAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 2100
@@ -985,11 +1069,11 @@ class OverlayBirdService : Service() {
         val currentX = params?.x?.toFloat() ?: 0f
         val currentY = params?.y?.toFloat() ?: 0f
 
-        val (screenWidth, _) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
-        val perchX = (screenWidth - (70 * density)).coerceAtLeast(16f)
-        val perchY = 64 * density
-        val controlX = (currentX - 110 * density).coerceAtLeast(24f)
+        val perchX = -(18 * density)
+        val perchY = getLeftPerchY(screenHeight, density).toFloat()
+        val controlX = (currentX * 0.45f).coerceAtLeast(20f)
         val controlY = ((currentY + perchY) * 0.5f - 60 * density).coerceAtLeast(20f)
 
         flightAnimator?.cancel()
@@ -1016,6 +1100,8 @@ class OverlayBirdService : Service() {
     }
 
     private fun removeOverlayView() {
+        clearIdleTuckTimer()
+        perchSlideAnimator?.cancel()
         stopFlappingAnimation()
         flightAnimator?.cancel()
         if (rootView != null) {
@@ -1060,7 +1146,7 @@ class OverlayBirdService : Service() {
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setContentTitle("SINBHA Companion Active")
-            .setContentText("Quetzal perched in top-right corner — tap to hide")
+            .setContentText("Quetzal resting at left edge — tap to hide")
             .setSmallIcon(R.drawable.ic_sinbha)
             .setContentIntent(pStop)
             .setPriority(NotificationCompat.PRIORITY_LOW)

@@ -44,9 +44,9 @@ html, body {
   left: 0;
   width: 250px;
   height: 290px;
-  will-change: transform, opacity;
+  will-change: left, top, transform, opacity;
   transform: translate3d(calc(100vw - 292px), 56px, 0);
-  transition: transform 0.6s cubic-bezier(0.2, 0.9, 0.3, 1);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), left 0.36s cubic-bezier(0.22, 1, 0.36, 1), top 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
   display: block;
 }
 
@@ -54,8 +54,16 @@ html, body {
   display: block;
   width: 136px;
   height: 196px;
-  transform: translate3d(calc(100vw - 154px), 46px, 0);
-  animation: birdPerchFloat 4.2s ease-in-out infinite alternate;
+  transform: none;
+  opacity: 1;
+}
+
+.overlay-flight-wrapper.is-idle-perch.is-edge-tucked {
+  opacity: 0.48;
+}
+
+.overlay-flight-wrapper.is-idle-perch.is-edge-tucked:hover {
+  opacity: 0.94;
 }
 
 .overlay-flight-wrapper.is-idle-perch #frameFlyWebp,
@@ -71,16 +79,16 @@ html, body {
 }
 
 .overlay-flight-wrapper.is-idle-perch .overlay-bird-shadow {
-  opacity: 0.42;
+  opacity: 0.35;
   animation: none;
 }
 
 .overlay-idle-hint {
   position: absolute;
-  bottom: 4px;
-  left: 50%;
-  transform: translateX(-50%) translateY(4px);
-  background: rgba(255, 255, 255, 0.94);
+  bottom: 12px;
+  left: 72px;
+  transform: translateY(4px);
+  background: rgba(255, 255, 255, 0.95);
   color: #be185d;
   border: 1px solid #fbcfe8;
   border-radius: 999px;
@@ -96,20 +104,11 @@ html, body {
 
 .overlay-flight-wrapper.is-idle-perch .overlay-bird-actor:hover .overlay-idle-hint {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateY(0);
 }
 
 .overlay-flight-wrapper:not(.is-idle-perch) .overlay-idle-hint {
   display: none !important;
-}
-
-@keyframes birdPerchFloat {
-  0% {
-    transform: translate3d(calc(100vw - 154px), 46px, 0) translateY(0px);
-  }
-  100% {
-    transform: translate3d(calc(100vw - 154px), 46px, 0) translateY(-4px);
-  }
 }
 
 .overlay-bird-actor {
@@ -212,21 +211,21 @@ html, body {
   display: none !important;
 }
 
-/* Smooth Curved Flight from top-right perch across screen & landing in reminder spot */
+/* Smooth Curved Flight from left-edge perch across screen & landing in reminder spot */
 @keyframes desktopBirdFlight {
   0% {
-    transform: translate3d(calc(100vw - 170px), 46px, 0) scale(0.56) rotate(-6deg);
+    transform: translate3d(-44px, 110px, 0) scale(0.56) rotate(8deg);
     filter: drop-shadow(0 18px 18px rgba(0, 0, 0, 0.16));
   }
-  28% {
-    transform: translate3d(58vw, 18vh, 0) scale(0.95) rotate(-10deg);
+  30% {
+    transform: translate3d(28vw, 18vh, 0) scale(0.95) rotate(10deg);
     filter: drop-shadow(0 24px 28px rgba(0, 0, 0, 0.22));
   }
-  58% {
-    transform: translate3d(34vw, 24vh, 0) scale(1.06) rotate(7deg);
+  62% {
+    transform: translate3d(58vw, 24vh, 0) scale(1.06) rotate(-6deg);
     filter: drop-shadow(0 30px 32px rgba(0, 0, 0, 0.24));
   }
-  84% {
+  86% {
     transform: translate3d(calc(100vw - 320px), 96px, 0) scale(0.98) rotate(3deg);
   }
   100% {
@@ -685,7 +684,7 @@ html, body {
   }
 
   .overlay-flight-wrapper.is-idle-perch {
-    transform: translate3d(calc(100vw - 154px), 46px, 0) !important;
+    transform: none !important;
   }
 
   .overlay-flight-wrapper.is-flying {
