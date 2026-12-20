@@ -262,7 +262,7 @@ class OverlayBirdService : Service() {
         isEdgeTucked = true
         currentTaskId = -1
 
-        val (_, screenHeight) = getScreenDimensions()
+        val (screenWidth, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
         val birdWidth = (62 * density).toInt()
         val birdHeight = (88 * density).toInt()
@@ -498,7 +498,7 @@ class OverlayBirdService : Service() {
             quickChatLayout?.visibility = View.GONE
         }
         val params = windowParams ?: return
-        val (_, screenHeight) = getScreenDimensions()
+        val (screenWidth, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
         val tuckedX = -(18 * density).toInt()
         val perchY = getLeftPerchY(screenHeight, density)
@@ -513,7 +513,7 @@ class OverlayBirdService : Service() {
     private fun openQuickChat() {
         val params = windowParams ?: return
         val card = quickChatLayout ?: return
-        val (_, screenHeight) = getScreenDimensions()
+        val (screenWidth, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
         val poppedX = (12 * density).toInt()
         val maxOpenY = (screenHeight - (380 * density).toInt()).coerceAtLeast((48 * density).toInt())
@@ -585,7 +585,7 @@ class OverlayBirdService : Service() {
         isQuickChatOpen = false
         isEdgeTucked = false
 
-        val (_, screenHeight) = getScreenDimensions()
+        val (screenWidth, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
 
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1069,7 +1069,7 @@ class OverlayBirdService : Service() {
         val currentX = params?.x?.toFloat() ?: 0f
         val currentY = params?.y?.toFloat() ?: 0f
 
-        val (_, screenHeight) = getScreenDimensions()
+        val (screenWidth, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
         val perchX = -(18 * density)
         val perchY = getLeftPerchY(screenHeight, density).toFloat()
