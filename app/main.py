@@ -1257,7 +1257,7 @@ async def delete_task_endpoint(task_id: int, user: dict = Depends(get_current_us
 async def confirm_task_endpoint(payload: TaskConfirmWithRemindersRequest = None, user: dict = Depends(get_current_user)):
     """Confirms pending task proposal for the logged-in user."""
     user_id = user["id"]
-    reminders = payload.reminders if payload and payload.reminders is not None else []
+    reminders = payload.reminders if (payload and payload.reminders is not None) else None
     chosen_time = payload.chosen_time if payload else None
     confirmed = db.confirm_pending_proposal(user_id, chosen_reminders=reminders, chosen_time=chosen_time)
     if not confirmed:

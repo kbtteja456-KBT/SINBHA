@@ -195,7 +195,7 @@ class SinbhaAccessibilityService : AccessibilityService() {
         val visibleTextBuilder = StringBuilder()
 
         try {
-            traverseNode(rootNode, nodesArray, visibleTextBuilder)
+            traverseNode(rootNode, nodesArray, visibleTextBuilder, 0, false)
             result.put("success", true)
             result.put("package", pkg)
             result.put("nodes_count", nodesArray.length())
@@ -216,9 +216,10 @@ class SinbhaAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo,
         nodesArray: JSONArray,
         textBuilder: StringBuilder,
-        depth: Int = 0
+        depth: Int = 0,
+        hasClickableAncestor: Boolean = false
     ) {
-        if (!node.isVisibleToUser) return
+        if (!node.isVisibleToUser || depth > 28) return
 
         val text = node.text?.toString()?.trim() ?: ""
         val contentDesc = node.contentDescription?.toString()?.trim() ?: ""
@@ -240,8 +241,11 @@ class SinbhaAccessibilityService : AccessibilityService() {
                 put("center_y", bounds.centerY())
             })
             nodeObj.put("is_clickable", node.isClickable)
+            nodeObj.put("has_clickable_ancestor", hasClickableAncestor)
             nodeObj.put("is_editable", node.isEditable)
             nodeObj.put("is_scrollable", node.isScrollable)
+            nodeObj.put("is_checkable", node.isCheckable)
+            nodeObj.put("is_checked", node.isChecked)
             nodeObj.put("is_password", isPassword)
 
             // Strictly scrub password fields from text tree
@@ -261,9 +265,10 @@ class SinbhaAccessibilityService : AccessibilityService() {
             nodesArray.put(nodeObj)
         }
 
+        val childHasClickable = hasClickableAncestor || node.isClickable
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            traverseNode(child, nodesArray, textBuilder, depth + 1)
+            traverseNode(child, nodesArray, textBuilder, depth + 1, childHasClickable)
             child.recycle()
         }
     }
@@ -482,6 +487,11 @@ class SinbhaAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         val typed = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        if (typed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            } catch (_: Exception) {}
+        }
 
         editNode.recycle()
         rootNode.recycle()

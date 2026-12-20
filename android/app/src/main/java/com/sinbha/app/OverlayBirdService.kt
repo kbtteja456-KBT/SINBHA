@@ -43,6 +43,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.TimeZone
 import kotlin.math.hypot
 
@@ -78,10 +80,11 @@ class OverlayBirdService : Service() {
     private var isQuickChatOpen = false
     private var isReminderActive = false
     private var isEdgeTucked = true
+    private var hasPendingQuickChatCard = false
     private var customPerchY = -1
     private val idleTuckHandler = Handler(Looper.getMainLooper())
     private val idleTuckRunnable = Runnable {
-        if (!isReminderActive) {
+        if (!isReminderActive && !hasPendingQuickChatCard) {
             tuckToLeftEdge()
         }
     }
@@ -228,6 +231,7 @@ class OverlayBirdService : Service() {
 
     private fun scheduleIdleTuckTimer() {
         clearIdleTuckTimer()
+        if (hasPendingQuickChatCard) return
         idleTuckHandler.postDelayed(idleTuckRunnable, 5500L)
     }
 
@@ -538,6 +542,7 @@ class OverlayBirdService : Service() {
     }
 
     private fun closeQuickChat() {
+        hasPendingQuickChatCard = false
         tuckToLeftEdge()
     }
 
@@ -545,8 +550,14 @@ class OverlayBirdService : Service() {
         val et = qcInputEditText ?: return
         val msg = et.text?.toString()?.trim() ?: ""
         if (msg.isEmpty()) return
-        scheduleIdleTuckTimer()
         et.setText("")
+        submitQuickChatMessage(msg)
+    }
+
+    private fun submitQuickChatMessage(msg: String) {
+        if (msg.isBlank()) return
+        hasPendingQuickChatCard = false
+        scheduleIdleTuckTimer()
         appendQuickChatMessage(msg, isUser = true)
         qcSendButton?.isEnabled = false
         val pendingTv = appendQuickChatMessage("Thinking...", isUser = false)
@@ -563,19 +574,244 @@ class OverlayBirdService : Service() {
                 res.optBoolean("auth_required", false) ->
                     pendingTv.text = "Please log in inside SINBHA first (tap App ↗)."
                 res.has("reply") || res.has("proposal") -> {
+                    val prop = res.optJSONObject("proposal")
                     val reply = res.optString("reply", "").ifBlank {
-                        val prop = res.optJSONObject("proposal")
-                        if (prop != null) "Confirm ${prop.optString("tool", "action")}? Reply \"yes, proceed\"."
-                        else "Done!"
+                        if (prop != null) prop.optString("message", "Please confirm below:") else "Done!"
                     }
                     val receipt = res.optJSONObject("action_receipt")?.optString("evidence", "") ?: ""
                     pendingTv.text = if (receipt.isNotBlank()) "$reply\n\n✓ $receipt" else reply
+                    if (res.optBoolean("task_confirmed", false) || res.has("task_action_performed")) {
+                        CoroutineScope(Dispatchers.IO).launch {
+                            try { AlarmScheduler.syncAndScheduleUpcoming(this@OverlayBirdService) } catch (_: Exception) {}
+                        }
+                    }
+                    if (prop != null) {
+                        renderQuickChatProposalCard(prop)
+                    }
                 }
                 else -> pendingTv.text = "Error: ${res.optString("error", "Request failed")}"
             }
             qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
             scheduleIdleTuckTimer()
         }
+    }
+
+    private fun renderQuickChatProposalCard(proposal: JSONObject) {
+        val type = proposal.optString("type", "")
+        if (type.isBlank()) return
+        val box = qcMessagesContainer ?: return
+        val density = resources.displayMetrics.density
+
+        hasPendingQuickChatCard = true
+        clearIdleTuckTimer()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 12 * density
+                setColor(Color.parseColor("#FFFAF5"))
+                setStroke((1.5 * density).toInt(), Color.parseColor("#FBCFE8"))
+            }
+            setPadding((10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = (6 * density).toInt()
+            }
+        }
+
+        val actionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, (6 * density).toInt(), 0, 0)
+        }
+
+        when {
+            type == "task_proposal" -> {
+                val titleTv = TextView(this).apply {
+                    text = "📌 ${proposal.optString("title", "Reminder")}"
+                    textSize = 12.5f
+                    setTextColor(Color.parseColor("#9D174D"))
+                    paint.isFakeBoldText = true
+                }
+                card.addView(titleTv)
+
+                val dueTv = TextView(this).apply {
+                    val disp = proposal.optString("display_due", "")
+                    text = if (disp.isNotBlank()) "📅 $disp" else "📅 Ready to schedule"
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#BE123C"))
+                    setPadding(0, (2 * density).toInt(), 0, 0)
+                }
+                card.addView(dueTv)
+
+                var chosenTime = proposal.optString("due_time", "").takeIf { it.isNotBlank() }
+                val ambigArr = proposal.optJSONArray("ambiguous_options")
+                if (proposal.optBoolean("is_ambiguous", false) && ambigArr != null && ambigArr.length() > 0) {
+                    val ambRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, (5 * density).toInt(), 0, 0)
+                    }
+                    for (i in 0 until ambigArr.length()) {
+                        val opt = ambigArr.optJSONObject(i) ?: continue
+                        val lbl = opt.optString("label", opt.optString("time", "Select"))
+                        ambRow.addView(createActionButton(lbl, "#BE123C") {
+                            chosenTime = opt.optString("time", "")
+                            val d = opt.optString("display", "")
+                            if (d.isNotBlank()) dueTv.text = "📅 $d"
+                        })
+                    }
+                    card.addView(ambRow)
+                }
+
+                val suggested = proposal.optJSONArray("suggested_reminders")
+                val propId = if (proposal.has("id")) proposal.optInt("id", -1) else -1
+
+                val btnConfirm = createActionButton("✓ Confirm", "#10B981") {}
+                val btnCancel = createActionButton("✕ Cancel", "#64748B") {}
+
+                btnConfirm.setOnClickListener {
+                    btnConfirm.isEnabled = false
+                    btnCancel.isEnabled = false
+                    serviceScope.launch {
+                        val res = apiClient.confirmTaskProposal(if (propId > 0) propId else null, suggested, chosenTime)
+                        hasPendingQuickChatCard = false
+                        actionsRow.removeAllViews()
+                        val statusTv = TextView(this@OverlayBirdService).apply {
+                            textSize = 11.5f
+                            setTextColor(Color.parseColor("#047857"))
+                            paint.isFakeBoldText = true
+                            text = if (res != null && res.optBoolean("success", false)) "✓ Confirmed & saved!" else "Could not confirm."
+                        }
+                        actionsRow.addView(statusTv)
+                        if (res != null && res.optBoolean("success", false)) {
+                            val r = res.optString("reply", "")
+                            if (r.isNotBlank()) appendQuickChatMessage(r, isUser = false)
+                            CoroutineScope(Dispatchers.IO).launch {
+                                try { AlarmScheduler.syncAndScheduleUpcoming(this@OverlayBirdService) } catch (_: Exception) {}
+                            }
+                        }
+                        qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
+                        scheduleIdleTuckTimer()
+                    }
+                }
+                btnCancel.setOnClickListener {
+                    btnConfirm.isEnabled = false
+                    btnCancel.isEnabled = false
+                    serviceScope.launch {
+                        apiClient.cancelTaskProposal()
+                        hasPendingQuickChatCard = false
+                        actionsRow.removeAllViews()
+                        val statusTv = TextView(this@OverlayBirdService).apply {
+                            text = "✕ Cancelled"
+                            textSize = 11.5f
+                            setTextColor(Color.parseColor("#DC2626"))
+                        }
+                        actionsRow.addView(statusTv)
+                        scheduleIdleTuckTimer()
+                    }
+                }
+                actionsRow.addView(btnConfirm)
+                actionsRow.addView(btnCancel)
+                card.addView(actionsRow)
+            }
+            type == "task_complete" || type == "task_delete" || type == "confirm_forget" -> {
+                val promptTv = TextView(this).apply {
+                    text = proposal.optString("prompt", proposal.optString("task_title", proposal.optString("fact_text", "Confirm action?")))
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#1E293B"))
+                    paint.isFakeBoldText = true
+                }
+                card.addView(promptTv)
+
+                val btnConfirm = createActionButton("✓ Confirm", "#10B981") {}
+                val btnCancel = createActionButton("✕ Cancel", "#64748B") {}
+                btnConfirm.setOnClickListener {
+                    btnConfirm.isEnabled = false
+                    btnCancel.isEnabled = false
+                    serviceScope.launch {
+                        val res = apiClient.confirmAction("confirm")
+                        hasPendingQuickChatCard = false
+                        actionsRow.removeAllViews()
+                        val r = res?.optString("reply", "✓ Confirmed") ?: "✓ Confirmed"
+                        appendQuickChatMessage(r, isUser = false)
+                        CoroutineScope(Dispatchers.IO).launch {
+                            try { AlarmScheduler.syncAndScheduleUpcoming(this@OverlayBirdService) } catch (_: Exception) {}
+                        }
+                        qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
+                        scheduleIdleTuckTimer()
+                    }
+                }
+                btnCancel.setOnClickListener {
+                    btnConfirm.isEnabled = false
+                    btnCancel.isEnabled = false
+                    serviceScope.launch {
+                        apiClient.confirmAction("cancel")
+                        hasPendingQuickChatCard = false
+                        actionsRow.removeAllViews()
+                        val st = TextView(this@OverlayBirdService).apply { text = "✕ Cancelled"; textSize = 11.5f }
+                        actionsRow.addView(st)
+                        scheduleIdleTuckTimer()
+                    }
+                }
+                actionsRow.addView(btnConfirm)
+                actionsRow.addView(btnCancel)
+                card.addView(actionsRow)
+            }
+            type.startsWith("confirm_") -> {
+                val titleTv = TextView(this).apply {
+                    text = "🛡️ ${proposal.optString("action_title", "Confirm Action")}"
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#9A3412"))
+                    paint.isFakeBoldText = true
+                }
+                card.addView(titleTv)
+                val bodyTv = TextView(this).apply {
+                    text = proposal.optString("message", "")
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#431407"))
+                    setPadding(0, (2 * density).toInt(), 0, 0)
+                }
+                card.addView(bodyTv)
+
+                val btnConfirm = createActionButton("✓ Yes, proceed", "#10B981") {}
+                val btnCancel = createActionButton("✕ Cancel", "#64748B") {}
+                btnConfirm.setOnClickListener {
+                    btnConfirm.isEnabled = false
+                    btnCancel.isEnabled = false
+                    actionsRow.removeAllViews()
+                    actionsRow.addView(TextView(this@OverlayBirdService).apply {
+                        text = "✓ Confirmed"
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor("#047857"))
+                    })
+                    submitQuickChatMessage("yes, proceed")
+                }
+                btnCancel.setOnClickListener {
+                    btnConfirm.isEnabled = false
+                    btnCancel.isEnabled = false
+                    actionsRow.removeAllViews()
+                    actionsRow.addView(TextView(this@OverlayBirdService).apply {
+                        text = "✕ Cancelled"
+                        textSize = 11.5f
+                        setTextColor(Color.parseColor("#DC2626"))
+                    })
+                    submitQuickChatMessage("cancel")
+                }
+                actionsRow.addView(btnConfirm)
+                actionsRow.addView(btnCancel)
+                card.addView(actionsRow)
+            }
+            else -> {
+                hasPendingQuickChatCard = false
+                return
+            }
+        }
+
+        box.addView(card)
+        qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
     }
 
     private fun showOverlayBird() {

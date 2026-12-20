@@ -51,7 +51,7 @@ module.exports = async function handler(req, res) {
       getDigest(andApk, andSha),
     ]);
 
-    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=300');
+    res.setHeader('Cache-Control', 's-maxage=10, stale-while-revalidate=20');
     return res.status(200).json({
       updated_at: new Date().toISOString(),
       source: 'sinbha-website-proxy',

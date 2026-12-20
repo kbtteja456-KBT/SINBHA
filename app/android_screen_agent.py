@@ -223,14 +223,16 @@ def update_screen_session(
     }
 
 
-def _format_interactive_elements(nodes: list, max_items: int = 35) -> str:
+def _format_interactive_elements(nodes: list, max_items: int = 50) -> str:
     lines = []
+    seen = set()
     for n in nodes or []:
         if not isinstance(n, dict):
             continue
-        is_click = bool(n.get("is_clickable") or n.get("clickable"))
+        is_click = bool(n.get("is_clickable") or n.get("clickable") or n.get("has_clickable_ancestor"))
         is_edit = bool(n.get("is_editable") or "edittext" in str(n.get("class") or n.get("role") or "").lower())
-        if not (is_click or is_edit):
+        is_check = bool(n.get("is_checkable"))
+        if not (is_click or is_edit or is_check):
             continue
         txt = (n.get("text") or n.get("name") or "").strip()
         desc = (n.get("content_desc") or "").strip()
@@ -239,8 +241,17 @@ def _format_interactive_elements(nodes: list, max_items: int = 35) -> str:
             continue
         b = n.get("bounds") or {}
         xy = f" ({b.get('center_x')},{b.get('center_y')})" if b.get("center_x") is not None else ""
-        tag = "[INPUT]" if is_edit else "[CLICK]"
-        lines.append(f"{tag} {label[:80]}{xy}")
+        if is_edit:
+            tag = "[INPUT]"
+        elif is_check:
+            tag = "[TOGGLE ON]" if n.get("is_checked") else "[TOGGLE OFF]"
+        else:
+            tag = "[CLICK]"
+        entry = f"{tag} {label[:80]}{xy}"
+        if entry in seen:
+            continue
+        seen.add(entry)
+        lines.append(entry)
         if len(lines) >= max_items:
             break
     return "\n".join(lines)
@@ -278,10 +289,11 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             "- press_keys: keys=\"<enter|tab|escape|ctrl+l|ctrl+f|alt+f4>\"\n"
             "- scroll: direction=\"<down|up>\"\n"
             "- finished: summary=\"<concise explanation of what was found, opened, or changed on Windows>\"\n"
-            "Rules: 1) Continue seamlessly from the CURRENT WINDOW if the user already opened an app in the previous turn; "
+            "Rules: 1) Continue seamlessly from CURRENT WINDOW if the user already opened an app in the previous turn; "
             "do NOT re-open the same app unless needed. "
-            "2) Click an [INPUT] box before typing if focus is uncertain. "
-            "3) Output ONLY a single JSON object like {\"action\": \"click_element\", \"target\": \"Bluetooth & devices\"}."
+            "2) Click an [INPUT] box (like 'Find a setting') BEFORE typing if not focused, or type_text with press_enter=true. "
+            "3) Look at [TOGGLE ON] / [TOGGLE OFF]: only click if the toggle needs changing, then call finished! "
+            "4) Output ONLY a single JSON object like {\"action\": \"click_element\", \"target\": \"Bluetooth & devices\"}."
         )
     else:
         sys_msg = (
@@ -297,10 +309,10 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             "- press_back\n"
             "- press_home\n"
             "- finished: summary=\"<short factual explanation of what was found, tapped, or toggled on screen>\"\n"
-            "Rules: 1) If the target app is ALREADY shown in CURRENT APP / PREVIOUS TURN, work directly on the current screen—do NOT reopen it. "
-            "2) Before typing into a search/chat box, tap the search icon or input field if no editable [INPUT] is active. "
-            "3) Once the search results or requested item/toggle is visible or toggled as asked, call finished and summarize what is on screen. "
-            "4) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search\"}."
+            "Rules: 1) If target app is ALREADY in CURRENT APP / PREVIOUS TURN, stay on the current screen—do NOT call open_app to reopen it. "
+            "2) In Settings, tap 'Search settings' first (if visible) before calling type_text; after typing a search query, tap the matching result row (e.g. 'Bluetooth'). "
+            "3) Respect [TOGGLE ON] / [TOGGLE OFF]: to turn a toggle ON when it shows [TOGGLE OFF], tap it once and verify it becomes [TOGGLE ON], then call finished. "
+            "4) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search settings\"}."
         )
 
     client = _get_llm_http_client()

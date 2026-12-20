@@ -202,3 +202,32 @@ class TestJarvisTurnByTurnAndDesktopUI:
         assert blocked_res["success"] is False
         assert blocked_res["error"] == "NEVER_TOUCH_WINDOW_BLOCKED"
         active_screen_sessions.pop((user_id, "laptop"), None)
+
+    def test_relative_reminder_after_1min_and_confirm_preserves_suggested_reminders(self):
+        import datetime as dt
+        from app.ai_brain import parse_relative_datetime
+        from app.android_screen_agent import _format_interactive_elements
+        from app.agent_loop import _build_agent_system_prompt
+
+        base = dt.datetime(2026, 12, 20, 15, 10)
+        for phrase in ("after 1min", "after 1 minute", "1 min", "in 1min"):
+            parsed = parse_relative_datetime(phrase, base_dt=base, user_timezone="Asia/Kolkata")
+            assert parsed["time_specified"] is True, f"Failed phrase: {phrase} -> {parsed}"
+            assert parsed["due_time"] == "15:11", f"Unexpected time for {phrase}: {parsed}"
+            assert any(r.get("id") == "exact_due" for r in parsed["suggested_reminders"])
+
+        # Interactive elements formatting must preserve clickable ancestor rows & toggle state
+        formatted = _format_interactive_elements([
+            {"text": "Search settings", "has_clickable_ancestor": True, "is_clickable": False, "is_editable": False, "bounds": {"center_x": 400, "center_y": 180}},
+            {"text": "Use Bluetooth", "is_checkable": True, "is_checked": False, "is_clickable": True, "bounds": {"center_x": 850, "center_y": 320}},
+        ])
+        assert "[CLICK] Search settings (400,180)" in formatted
+        assert "[TOGGLE OFF] Use Bluetooth (850,320)" in formatted
+
+        # ScreenSession injects active device into system prompt
+        update_screen_session(91044, "phone", "com.android.settings", "open settings", "opened settings on phone")
+        prompt = _build_agent_system_prompt("Asia/Kolkata", [], user_devices=[], active_task_history=[], user_id=91044)
+        assert "ACTIVE SCREEN SESSION" in prompt
+        assert "phone: current_app=com.android.settings" in prompt
+        active_screen_sessions.pop((91044, "phone"), None)
+

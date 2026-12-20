@@ -7,6 +7,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   setOverlayFocusable: (focusable) => ipcRenderer.invoke('set-overlay-focusable', focusable),
   sendQuickChat: (message) => ipcRenderer.invoke('send-quick-chat', message),
+  confirmTaskProposal: (payload) => ipcRenderer.invoke('confirm-task-proposal', payload),
+  cancelTaskProposal: () => ipcRenderer.invoke('cancel-task-proposal'),
+  confirmAction: (action) => ipcRenderer.invoke('confirm-action', action),
+  syncDesktopReminders: () => ipcRenderer.invoke('sync-desktop-reminders'),
 
   // Bird reminder events
   onShowBird: (callback) => {

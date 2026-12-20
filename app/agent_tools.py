@@ -1221,6 +1221,14 @@ async def handle_open_settings(user_id: int, args: dict, ctx: dict) -> dict:
         if isinstance(completion, dict):
             status = completion.get("status")
             if status in ("succeeded", "executed"):
+                from app.android_screen_agent import update_screen_session
+                plat = (target_dev.get("platform") or "laptop").lower()
+                is_phone = plat in ("android", "phone", "mobile")
+                dev_kind = "phone" if is_phone else "laptop"
+                app_label = "com.android.settings" if is_phone else "Settings"
+                update_screen_session(
+                    user_id, dev_kind, app_label, f"open {page} settings", f"opened {page} settings on {dev_kind}"
+                )
                 return {
                     "success": True,
                     "status": "succeeded",
@@ -1385,6 +1393,16 @@ async def handle_open_app(user_id: int, args: dict, ctx: dict) -> dict:
             )
 
             if status == "succeeded":
+                from app.android_screen_agent import update_screen_session
+                dev_kind = "phone" if is_phone else "laptop"
+                pkg_val = result_data.get("package") if isinstance(result_data, dict) else None
+                update_screen_session(
+                    user_id,
+                    dev_kind,
+                    pkg_val or app_name,
+                    f"open {app_name}",
+                    f"opened {pkg_val or app_name} on {dev_kind}",
+                )
                 pid_info = f" (PID: {result_data.get('pid')})" if result_data.get("pid") else ""
                 pkg_info = f" ({result_data.get('package')})" if result_data.get("package") else ""
                 return {
@@ -2100,8 +2118,8 @@ _SCHEMA_PRESS_KEYS = {
 _SCHEMA_CREATE_TASK = {
     "type": "object",
     "properties": {
-        "title": {"type": "string", "description": "Concise task title", "minLength": 3, "maxLength": 200},
-        "due_date": {"type": "string", "description": "Natural time like 'in 20 minutes' or 'tomorrow at 8am' (omit if none)"},
+        "title": {"type": "string", "description": "Clean action title (use 'Reminder' if user gave only a time like 'remind me after 1min')", "minLength": 3, "maxLength": 200},
+        "due_date": {"type": "string", "description": "Normalized due time like 'in 1 minute', 'after 1 min', 'in 20 minutes', or 'tomorrow at 8am'"},
         "notes": {"type": "string", "description": "Optional note", "maxLength": 500},
     },
     "required": ["title"],

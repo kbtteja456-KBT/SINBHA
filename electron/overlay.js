@@ -50,6 +50,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let perchY = 110;
   let idleTuckTimer = null;
   let isEdgeTucked = true;
+  let hasPendingQuickChatCard = false;
 
   let isDraggingBird = false;
   let hasDraggedBird = false;
@@ -88,8 +89,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function scheduleIdleTuckTimer() {
     clearIdleTuckTimer();
+    if (hasPendingQuickChatCard) return;
     idleTuckTimer = setTimeout(() => {
-      if (!currentTask && !isDraggingBird && !isFlyingReverse) {
+      if (!currentTask && !isDraggingBird && !isFlyingReverse && !hasPendingQuickChatCard) {
         tuckToLeftEdge();
       }
     }, IDLE_TUCK_DELAY_MS);
@@ -567,12 +569,215 @@ document.addEventListener("DOMContentLoaded", () => {
     return div;
   }
 
-  async function submitQuickChat() {
+  function appendQuickReceipt(receipt) {
+    if (!qcMessages || !receipt || !receipt.evidence) return;
+    const div = document.createElement("div");
+    div.className = "qc-receipt-badge";
+    div.textContent = `✓ ${receipt.status || "done"}: ${receipt.evidence}`;
+    qcMessages.appendChild(div);
+    qcMessages.scrollTop = qcMessages.scrollHeight;
+  }
+
+  function renderQuickProposalCard(proposal) {
+    if (!qcMessages || !proposal || !proposal.type) return;
+    hasPendingQuickChatCard = true;
+    clearIdleTuckTimer();
+
+    const card = document.createElement("div");
+    card.className = "qc-proposal-card";
+
+    if (proposal.type === "task_proposal") {
+      const titleEl = document.createElement("div");
+      titleEl.className = "qc-proposal-title";
+      titleEl.textContent = `📌 ${proposal.title || "Reminder"}`;
+      card.appendChild(titleEl);
+
+      const dueEl = document.createElement("div");
+      dueEl.className = "qc-proposal-due";
+      dueEl.textContent = proposal.display_due ? `📅 ${proposal.display_due}` : "📅 Ready to schedule";
+      card.appendChild(dueEl);
+
+      let chosenTime = proposal.due_time || undefined;
+      if (proposal.is_ambiguous && Array.isArray(proposal.ambiguous_options) && proposal.ambiguous_options.length) {
+        const ambRow = document.createElement("div");
+        ambRow.className = "qc-ambig-row";
+        proposal.ambiguous_options.forEach((opt) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "qc-card-btn qc-card-btn-choice";
+          b.textContent = opt.label || opt.time || "Choose";
+          b.addEventListener("click", (e) => {
+            e.stopPropagation();
+            ambRow.querySelectorAll(".qc-card-btn-choice").forEach((x) => x.classList.remove("selected"));
+            b.classList.add("selected");
+            chosenTime = opt.time;
+            if (opt.display) dueEl.textContent = `📅 ${opt.display}`;
+          });
+          ambRow.appendChild(b);
+        });
+        card.appendChild(ambRow);
+      }
+
+      const suggested = Array.isArray(proposal.suggested_reminders) ? proposal.suggested_reminders : [];
+      if (suggested.length > 0) {
+        const remEl = document.createElement("div");
+        remEl.className = "qc-proposal-rem";
+        remEl.textContent = `🔔 Alerts: ${suggested.map((r) => r.label || r.time).join(", ")}`;
+        card.appendChild(remEl);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "qc-proposal-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "qc-card-btn qc-card-btn-confirm";
+      confirmBtn.textContent = "✓ Confirm";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "qc-card-btn qc-card-btn-cancel";
+      cancelBtn.textContent = "✕ Cancel";
+
+      confirmBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        try {
+          const res = await window.electronAPI.confirmTaskProposal({
+            proposal_id: proposal.id,
+            reminders: suggested,
+            chosen_time: chosenTime
+          });
+          hasPendingQuickChatCard = false;
+          if (res && res.ok && res.data && res.data.success) {
+            actions.textContent = "✓ Confirmed & saved!";
+            if (res.data.reply) appendQuickMsg(res.data.reply, "qc-ai");
+          } else {
+            actions.textContent = (res && res.data && res.data.reply) || "Could not confirm task.";
+          }
+        } catch (err) {
+          hasPendingQuickChatCard = false;
+          actions.textContent = `Error: ${err.message || err}`;
+        }
+        scheduleIdleTuckTimer();
+      });
+
+      cancelBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        try {
+          await window.electronAPI.cancelTaskProposal();
+        } catch (_) {}
+        hasPendingQuickChatCard = false;
+        actions.textContent = "✕ Cancelled";
+        scheduleIdleTuckTimer();
+      });
+
+      actions.appendChild(confirmBtn);
+      actions.appendChild(cancelBtn);
+      card.appendChild(actions);
+    } else if (proposal.type === "task_complete" || proposal.type === "task_delete" || proposal.type === "confirm_forget") {
+      const titleEl = document.createElement("div");
+      titleEl.className = "qc-proposal-title";
+      titleEl.textContent = proposal.prompt || proposal.task_title || proposal.fact_text || "Confirm Action";
+      card.appendChild(titleEl);
+
+      const actions = document.createElement("div");
+      actions.className = "qc-proposal-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "qc-card-btn qc-card-btn-confirm";
+      confirmBtn.textContent = "✓ Confirm";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "qc-card-btn qc-card-btn-cancel";
+      cancelBtn.textContent = "✕ Cancel";
+
+      confirmBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        const res = await window.electronAPI.confirmAction("confirm");
+        hasPendingQuickChatCard = false;
+        actions.textContent = "✓ Confirmed";
+        if (res && res.data && res.data.reply) appendQuickMsg(res.data.reply, "qc-ai");
+        scheduleIdleTuckTimer();
+      });
+
+      cancelBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        await window.electronAPI.confirmAction("cancel");
+        hasPendingQuickChatCard = false;
+        actions.textContent = "✕ Cancelled";
+        scheduleIdleTuckTimer();
+      });
+
+      actions.appendChild(confirmBtn);
+      actions.appendChild(cancelBtn);
+      card.appendChild(actions);
+    } else if (proposal.type.startsWith("confirm_")) {
+      const titleEl = document.createElement("div");
+      titleEl.className = "qc-proposal-title";
+      titleEl.textContent = `🛡️ ${proposal.action_title || "Confirm Action"}`;
+      card.appendChild(titleEl);
+
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "qc-proposal-rem";
+      bodyEl.textContent = proposal.message || "";
+      card.appendChild(bodyEl);
+
+      const actions = document.createElement("div");
+      actions.className = "qc-proposal-actions";
+      const confirmBtn = document.createElement("button");
+      confirmBtn.type = "button";
+      confirmBtn.className = "qc-card-btn qc-card-btn-confirm";
+      confirmBtn.textContent = "✓ Yes, proceed";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "qc-card-btn qc-card-btn-cancel";
+      cancelBtn.textContent = "✕ Cancel";
+
+      confirmBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        actions.textContent = "✓ Confirmed";
+        hasPendingQuickChatCard = false;
+        await submitQuickChat("yes, proceed");
+      });
+
+      cancelBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        actions.textContent = "✕ Cancelled";
+        hasPendingQuickChatCard = false;
+        await submitQuickChat("cancel");
+      });
+
+      actions.appendChild(confirmBtn);
+      actions.appendChild(cancelBtn);
+      card.appendChild(actions);
+    } else {
+      hasPendingQuickChatCard = false;
+      return;
+    }
+
+    qcMessages.appendChild(card);
+    qcMessages.scrollTop = qcMessages.scrollHeight;
+  }
+
+  async function submitQuickChat(overrideMessage) {
     if (!qcInput || !qcSendBtn) return;
-    const msg = qcInput.value.trim();
+    const msg = (typeof overrideMessage === "string" ? overrideMessage : qcInput.value).trim();
     if (!msg) return;
+    hasPendingQuickChatCard = false;
     scheduleIdleTuckTimer();
-    qcInput.value = "";
+    if (typeof overrideMessage !== "string") {
+      qcInput.value = "";
+    }
     appendQuickMsg(msg, "qc-user");
     qcSendBtn.disabled = true;
     const thinkingEl = appendQuickMsg("Thinking...", "qc-ai");
@@ -587,11 +792,14 @@ document.addEventListener("DOMContentLoaded", () => {
         if (thinkingEl) thinkingEl.textContent = "Please log in inside the SINBHA app first (click 'App ↗' above).";
       } else if (res && res.ok && res.data) {
         const d = res.data;
-        let replyText = d.reply || (d.proposal ? `Please confirm: ${JSON.stringify(d.proposal.args || {})} (reply "yes, proceed")` : "Done!");
-        if (d.action_receipt && d.action_receipt.evidence) {
-          replyText += `\n\n✓ ${d.action_receipt.evidence}`;
-        }
+        const replyText = d.reply || (d.proposal ? (d.proposal.message || "Please confirm below:") : "Done!");
         if (thinkingEl) thinkingEl.textContent = replyText;
+        if (d.action_receipt) {
+          appendQuickReceipt(d.action_receipt);
+        }
+        if (d.proposal) {
+          renderQuickProposalCard(d.proposal);
+        }
       } else {
         if (thinkingEl) thinkingEl.textContent = (res && res.error) ? `Error: ${res.error}` : "Could not reach SINBHA server.";
       }

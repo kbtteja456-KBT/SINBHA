@@ -410,8 +410,35 @@ function markCommandProcessed(cmdId) {
   return false;
 }
 
+let desktopDeviceRegistered = false;
+
+async function ensureDesktopRegistered(cookieHeader) {
+  if (desktopDeviceRegistered || !cookieHeader) return;
+  try {
+    const devId = getOrCreateDesktopDeviceId();
+    const res = await fetch(`${config.BACKEND_URL}/api/devices/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Cookie': cookieHeader,
+        'X-Requested-With': 'XMLHttpRequest',
+        'X-Client-Version': app.getVersion()
+      },
+      body: JSON.stringify({
+        device_id: devId,
+        name: os.hostname() || 'Windows Laptop',
+        platform: 'windows',
+        client_version: app.getVersion(),
+        version: app.getVersion()
+      })
+    });
+    if (res.ok) desktopDeviceRegistered = true;
+  } catch (_) {}
+}
+
 async function sendDesktopHeartbeat(cookieHeader) {
   try {
+    await ensureDesktopRegistered(cookieHeader);
     const devId = getOrCreateDesktopDeviceId();
     const installed = getInstalledApps();
     const battery = await safeGetDesktopBattery();
@@ -687,6 +714,8 @@ async function checkPendingDesktopCommandsLoop() {
       connectDesktopWebSocket();
     }
 
+    await ensureDesktopRegistered(cookieHeader);
+
     // Periodically report heartbeat and presence with installed apps
     const now = Date.now();
     if (now - lastDesktopHeartbeatTime > 45000) {
@@ -939,10 +968,90 @@ function setupIpcHandlers() {
         return { ok: false, authRequired: true, error: 'Session expired. Please open SINBHA to log in.' };
       }
       const data = await res.json().catch(() => ({}));
+      if (res.ok && data && (data.task_confirmed || data.task_action_performed)) {
+        setTimeout(checkDueRemindersLoop, 600);
+      }
       return { ok: res.ok, data };
     } catch (e) {
       return { ok: false, error: e.message || 'Network error' };
     }
+  });
+
+  ipcMain.handle('confirm-task-proposal', async (_event, payload) => {
+    const cookieHeader = await getSessionCookieHeader();
+    if (!cookieHeader) {
+      return { ok: false, authRequired: true, error: 'Please sign in inside SINBHA first.' };
+    }
+    try {
+      const res = await fetch(`${config.BACKEND_URL}/api/tasks/confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cookie': cookieHeader,
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: JSON.stringify(payload || {})
+      });
+      if (res.status === 401) {
+        return { ok: false, authRequired: true, error: 'Session expired. Please open SINBHA to log in.' };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data && data.success) {
+        setTimeout(checkDueRemindersLoop, 600);
+      }
+      return { ok: res.ok, data };
+    } catch (e) {
+      return { ok: false, error: e.message || 'Network error' };
+    }
+  });
+
+  ipcMain.handle('cancel-task-proposal', async () => {
+    const cookieHeader = await getSessionCookieHeader();
+    if (!cookieHeader) {
+      return { ok: false, authRequired: true, error: 'Please sign in inside SINBHA first.' };
+    }
+    try {
+      const res = await fetch(`${config.BACKEND_URL}/api/tasks/cancel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cookie': cookieHeader,
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: JSON.stringify({})
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    } catch (e) {
+      return { ok: false, error: e.message || 'Network error' };
+    }
+  });
+
+  ipcMain.handle('confirm-action', async (_event, action) => {
+    const cookieHeader = await getSessionCookieHeader();
+    if (!cookieHeader) {
+      return { ok: false, authRequired: true, error: 'Please sign in inside SINBHA first.' };
+    }
+    try {
+      const res = await fetch(`${config.BACKEND_URL}/api/confirm-action`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cookie': cookieHeader,
+          'X-Requested-With': 'XMLHttpRequest'
+        },
+        body: JSON.stringify({ action: String(action || 'confirm') })
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    } catch (e) {
+      return { ok: false, error: e.message || 'Network error' };
+    }
+  });
+
+  ipcMain.handle('sync-desktop-reminders', async () => {
+    setTimeout(checkDueRemindersLoop, 300);
+    return true;
   });
 
   // Open Chat from Overlay Bird
@@ -1191,9 +1300,9 @@ if (!gotTheLock) {
     createOverlayWindow();
     createTray();
 
-    // Catch-up check on startup & periodic polling (Requirement 2)
+    // Catch-up check on startup & responsive 15s polling so 1-minute reminders fire right on time
     setTimeout(checkDueRemindersLoop, 3000);
-    setInterval(checkDueRemindersLoop, config.REMINDER_POLL_INTERVAL_SECONDS * 1000);
+    setInterval(checkDueRemindersLoop, Math.min(15, config.REMINDER_POLL_INTERVAL_SECONDS) * 1000);
 
     // Real-time WebSocket + 1.0s fallback poller for instant desktop delivery
     setTimeout(connectDesktopWebSocket, 1200);

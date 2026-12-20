@@ -90,9 +90,14 @@ def parse_relative_datetime(raw_str: str, base_dt: datetime.datetime = None, use
 
     clean = str(raw_str).strip().lower()
 
-    # Ambiguity check
+    # Ambiguity check (explicit unit keywords keep it concrete)
     unclear_words = ["soon", "sometime", "later", "eventually", "someday", "next time", "around then"]
-    has_explicit_date_keyword = any(k in clean for k in ["tomorrow", "today", "tonight", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]) or bool(re.search(r"\b(at|am|pm|hour|minute)\b", clean))
+    concrete_keywords = [
+        "tomorrow", "today", "tonight", "monday", "tuesday", "wednesday",
+        "thursday", "friday", "saturday", "sunday",
+        "at", "am", "pm", "hour", "hours", "hr", "hrs", "minute", "minutes", "min", "mins", "second", "sec"
+    ]
+    has_explicit_date_keyword = any(k in clean for k in concrete_keywords)
     is_ambiguous = any(w in clean for w in unclear_words) and not has_explicit_date_keyword
     if is_ambiguous:
         return {
@@ -106,15 +111,32 @@ def parse_relative_datetime(raw_str: str, base_dt: datetime.datetime = None, use
             "suggested_reminders": []
         }
 
-    # Relative delta 'in X minutes/hours'
-    m_rel = re.search(r"in\s+(\d+)\s*(minute|min|m|hour|hr|h)s?\b", clean)
-    if m_rel:
-        val = int(m_rel.group(1))
-        unit = m_rel.group(2)
-        if unit.startswith("m"):
-            target = base_dt + datetime.timedelta(minutes=val)
+    # Plain-Python relative delta parser (NO regex): handles 'in 1 minute', 'after 1min', '1 min', '2 hrs'
+    spaced_chars = []
+    for ch in clean:
+        if spaced_chars and ((spaced_chars[-1].isdigit() and ch.isalpha()) or (spaced_chars[-1].isalpha() and ch.isdigit())):
+            spaced_chars.append(" ")
+        spaced_chars.append(ch)
+    tokens = "".join(spaced_chars).replace(",", " ").split()
+    rel_val = None
+    rel_unit = None
+    for idx, tok in enumerate(tokens):
+        if tok.isdigit() and idx + 1 < len(tokens):
+            nxt = tokens[idx + 1]
+            if nxt in ("m", "min", "mins", "minute", "minutes", "h", "hr", "hrs", "hour", "hours", "s", "sec", "secs", "second", "seconds"):
+                has_prefix = idx > 0 and tokens[idx - 1] in ("in", "after", "within", "next")
+                is_standalone = len(tokens) <= 3
+                if has_prefix or is_standalone:
+                    rel_val = int(tok)
+                    rel_unit = nxt
+                    break
+    if rel_val is not None and rel_val >= 0 and rel_unit:
+        if rel_unit.startswith("h"):
+            target = base_dt + datetime.timedelta(hours=rel_val)
+        elif rel_unit.startswith("s"):
+            target = base_dt + datetime.timedelta(seconds=max(60, rel_val))
         else:
-            target = base_dt + datetime.timedelta(hours=val)
+            target = base_dt + datetime.timedelta(minutes=max(1, rel_val))
         target_dt_str = target.strftime("%Y-%m-%d %H:%M")
         target_utc = target.astimezone(datetime.timezone.utc)
         return {

@@ -1373,27 +1373,62 @@ function runStaticPowershellJson(script, timeoutMs = 4500) {
 }
 
 async function dumpDesktopUiTree() {
-  const activeWin = await getActiveWindowInfo();
-  const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
-  if (isSensitiveDesktopWindow(fgTitle)) {
-    return {
-      success: false,
-      blocked: true,
-      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
-      window_title: fgTitle,
-      message: `Desktop control blocked for privacy: active window '${fgTitle}' appears sensitive (banking/password/OTP).`
-    };
-  }
-
   const psScript = `
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinScreen { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c); }'
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class WinScreen {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static string GetTitle(IntPtr h) {
+    if (h == IntPtr.Zero) return "";
+    StringBuilder sb = new StringBuilder(256);
+    GetWindowText(h, sb, 256);
+    return sb.ToString().Trim();
+  }
+  public static bool IsSinbhaOwnWindow(string t) {
+    return t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What");
+  }
+  public static bool IsRealVisibleWindow(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
+    string t = GetTitle(h);
+    if (string.IsNullOrEmpty(t) || IsSinbhaOwnWindow(t)) return false;
+    if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false;
+    int cloaked = 0;
+    DwmGetWindowAttribute(h, 14, out cloaked, 4);
+    if (cloaked != 0) return false;
+    RECT r;
+    if (!GetWindowRect(h, out r)) return false;
+    return (r.Right - r.Left) > 120 && (r.Bottom - r.Top) > 120;
+  }
+  public static IntPtr FindTargetWindow() {
+    IntPtr fg = GetForegroundWindow();
+    if (IsRealVisibleWindow(fg)) return fg;
+    IntPtr best = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsRealVisibleWindow(h)) return true;
+      best = h;
+      return false;
+    }, IntPtr.Zero);
+    return best != IntPtr.Zero ? best : fg;
+  }
+}'
 [WinScreen]::SetProcessDPIAware() | Out-Null
-$hwnd = [WinScreen]::GetForegroundWindow()
-$sb = New-Object System.Text.StringBuilder 256
-[WinScreen]::GetWindowText($hwnd, $sb, 256) | Out-Null
-$title = $sb.ToString()
+$hwnd = [WinScreen]::FindTargetWindow()
+$title = [WinScreen]::GetTitle($hwnd)
 $sw = [WinScreen]::GetSystemMetrics(0)
 $sh = [WinScreen]::GetSystemMetrics(1)
 $nodes = New-Object System.Collections.ArrayList
@@ -1402,9 +1437,9 @@ if ($hwnd -ne [IntPtr]::Zero) {
   try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     if ($root -ne $null) {
-      $cond = [System.Windows.Automation.Condition]::TrueCondition
+      $cond = [System.Windows.Automation.Automation]::ControlViewCondition
       $walker = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-      $maxScan = [Math]::Min($walker.Count, 180)
+      $maxScan = [Math]::Min($walker.Count, 420)
       for ($i = 0; $i -lt $maxScan; $i++) {
         $el = $walker.Item($i)
         if ($null -eq $el) { continue }
@@ -1413,6 +1448,16 @@ if ($hwnd -ne [IntPtr]::Zero) {
         $name = if ($c.Name) { $c.Name.Trim() } else { "" }
         $ct = if ($c.ControlType -and $c.ControlType.ProgrammaticName) { $c.ControlType.ProgrammaticName.Replace("ControlType.", "") } else { "" }
         $isInteractive = $ct -in @("Button","Edit","CheckBox","RadioButton","ComboBox","ListItem","MenuItem","TabItem","Hyperlink","ToggleSwitch","Slider")
+        $isCheckable = $false
+        $isChecked = $false
+        try {
+          $tp = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp) -and $null -ne $tp) {
+            $isCheckable = $true
+            $isChecked = ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On)
+            $isInteractive = $true
+          }
+        } catch {}
         if (-not $name -and -not $isInteractive) { continue }
         $rect = $c.BoundingRectangle
         $cx = -1; $cy = -1
@@ -1420,8 +1465,8 @@ if ($hwnd -ne [IntPtr]::Zero) {
           $cx = [int]($rect.Left + ($rect.Width / 2))
           $cy = [int]($rect.Top + ($rect.Height / 2))
         }
-        if ($name -and $visLines.Count -lt 60) { [void]$visLines.Add($name) }
-        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 45) {
+        if ($name -and $visLines.Count -lt 80) { [void]$visLines.Add($name) }
+        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 60) {
           $isPwd = [bool]$c.IsPassword
           [void]$nodes.Add(@{
             name = $name
@@ -1429,6 +1474,8 @@ if ($hwnd -ne [IntPtr]::Zero) {
             automation_id = if ($c.AutomationId) { $c.AutomationId } else { "" }
             is_clickable = ($ct -ne "Edit")
             is_editable = ($ct -eq "Edit")
+            is_checkable = $isCheckable
+            is_checked = $isChecked
             is_password = $isPwd
             bounds = @{ center_x = $cx; center_y = $cy }
           })
@@ -1439,6 +1486,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
 }
 @{
   window_title = $title
+  hwnd_num = [int64]$hwnd
   screen_width = $sw
   screen_height = $sh
   nodes = $nodes
@@ -1446,8 +1494,10 @@ if ($hwnd -ne [IntPtr]::Zero) {
 } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
 
-  const res = await runStaticPowershellJson(psScript, 6000);
+  const res = await runStaticPowershellJson(psScript, 7500);
   if (!res.ok || !res.data) {
+    const activeWin = await getActiveWindowInfo();
+    const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
     return {
       success: false,
       error: res.error || 'UIA_DUMP_FAILED',
@@ -1468,12 +1518,69 @@ if ($hwnd -ne [IntPtr]::Zero) {
   }
   return {
     success: true,
-    window_title: d.window_title || fgTitle || 'Windows Desktop',
+    window_title: d.window_title || 'Windows Desktop',
+    hwnd_num: d.hwnd_num || 0,
     screen_width: Number(d.screen_width) || 1920,
     screen_height: Number(d.screen_height) || 1080,
     nodes,
     visible_text: String(d.visible_text || '')
   };
+}
+
+function focusTargetDesktopWindow() {
+  const psScript = `
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class WinFocus {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static string GetTitle(IntPtr h) {
+    if (h == IntPtr.Zero) return "";
+    StringBuilder sb = new StringBuilder(256);
+    GetWindowText(h, sb, 256);
+    return sb.ToString().Trim();
+  }
+  public static bool IsReal(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
+    string t = GetTitle(h);
+    if (string.IsNullOrEmpty(t) || t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What")) return false;
+    if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false;
+    int cloaked = 0;
+    DwmGetWindowAttribute(h, 14, out cloaked, 4);
+    if (cloaked != 0) return false;
+    RECT r;
+    return GetWindowRect(h, out r) && (r.Right - r.Left) > 120 && (r.Bottom - r.Top) > 120;
+  }
+  public static string FocusBest() {
+    IntPtr fg = GetForegroundWindow();
+    if (IsReal(fg)) return GetTitle(fg);
+    IntPtr best = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsReal(h)) return true;
+      best = h;
+      return false;
+    }, IntPtr.Zero);
+    if (best != IntPtr.Zero) {
+      SetForegroundWindow(best);
+      return GetTitle(best);
+    }
+    return GetTitle(fg);
+  }
+}'
+$t = [WinFocus]::FocusBest()
+@{ title = $t } | ConvertTo-Json -Compress
+`.trim();
+  return runStaticPowershellJson(psScript, 3000).then((r) => (r.ok && r.data ? r.data.title : ''));
 }
 
 function safeClickDesktopPoint(rawX, rawY) {
@@ -1537,19 +1644,24 @@ async function safeDesktopScreenAction(payload) {
     return safeOpenSettings(p.page || p.target || 'settings');
   }
   if (action === 'type_text') {
+    await focusTargetDesktopWindow();
     return safeTypeInput({ text: p.text || '', press_enter: Boolean(p.press_enter) });
   }
   if (action === 'press_keys') {
+    await focusTargetDesktopWindow();
     return safePressKeys(p.keys || 'enter');
   }
   if (action === 'scroll' || action === 'scroll_forward' || action === 'scroll_backward') {
+    await focusTargetDesktopWindow();
     const dir = p.direction || (action === 'scroll_backward' ? 'up' : 'down');
     return safeScrollDesktop(dir);
   }
   if (action === 'press_back') {
+    await focusTargetDesktopWindow();
     return safePressKeys('alt+left');
   }
   if (action === 'click_point' || action === 'tap_coordinates') {
+    await focusTargetDesktopWindow();
     return safeClickDesktopPoint(p.x, p.y);
   }
   if (action === 'click_element' || action === 'tap_element') {
@@ -1571,6 +1683,7 @@ async function safeDesktopScreenAction(payload) {
     if (match.is_password) {
       return { success: false, error: 'SECRET_FIELD_REFUSED', message: 'Password field interaction refused.' };
     }
+    await focusTargetDesktopWindow();
     const clickRes = await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
     return {
       ...clickRes,

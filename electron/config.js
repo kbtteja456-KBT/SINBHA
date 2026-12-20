@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.39': [
+      '✅ Full Main-App Parity inside Bird Quick Text (Phone & Laptop): interactive ✓ Confirm / ✕ Cancel cards for reminders, tasks, and Screen/WhatsApp/Gmail confirmations right inside the floating bubble',
+      '⏰ Instant Reminder Scheduling: "after 1min", "in 1 min", etc. preserve due alerts cleanly and sync alarms immediately upon confirmation',
+      '🤖 Turn-by-Turn Settings & Bluetooth UI Control: Android Accessibility ancestor/toggle state inspection + Windows non-cloaked UI Automation + ScreenSession context memory across turns'
+    ],
     '1.4.38': [
       '🦜 Assistive Left-Edge Quetzal Bird (Phone & Laptop): tucks slightly into the left edge with gentle semi-transparency so watching videos is never disturbed',
       '💬 Tap/Click to pop out slightly and open Quick Text right beside the bird — auto-tucks back softly after ~5.5 seconds of inactivity',

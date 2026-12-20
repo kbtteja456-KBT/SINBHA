@@ -163,7 +163,7 @@ class SinbhaApiClient(private val context: Context) {
         }
     }
 
-    suspend fun sendChat(message: String, tzOffsetMins: Int, tzName: String): JSONObject? = withContext(Dispatchers.IO) {
+    private fun resolveUserSessionToken(): String? {
         var token = prefs.sessionToken?.takeIf {
             it.isNotBlank() && !it.startsWith("snb_cmd_") && !it.startsWith("snb_dev_")
         }
@@ -181,53 +181,78 @@ class SinbhaApiClient(private val context: Context) {
                 }
             } catch (_: Exception) {}
         }
-        if (token.isNullOrBlank()) {
-            return@withContext JSONObject().apply { put("auth_required", true) }
-        }
-        try {
-            val url = URL("${prefs.backendUrl}/api/chat")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("Authorization", "Bearer $token")
-                setRequestProperty("Cookie", "sinbha_session=$token")
-                setRequestProperty("X-Requested-With", "XMLHttpRequest")
-                setRequestProperty("X-Client-Version", BuildConfig.VERSION_NAME)
-                connectTimeout = 12000
-                readTimeout = 45000
-                doOutput = true
-            }
+        return token
+    }
 
-            val body = JSONObject().apply {
-                put("message", message)
-                put("tz_offset_minutes", tzOffsetMins)
-                put("timezone", tzName)
-            }.toString()
-
-            OutputStreamWriter(conn.outputStream).use { it.write(body) }
-
-            val code = conn.responseCode
-            if (code == 401 || code == 403) {
-                conn.disconnect()
+    private suspend fun postUserSessionJson(path: String, bodyObj: JSONObject, readTimeoutMs: Int = 15000): JSONObject? =
+        withContext(Dispatchers.IO) {
+            val token = resolveUserSessionToken()
+            if (token.isNullOrBlank()) {
                 return@withContext JSONObject().apply { put("auth_required", true) }
             }
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
-            conn.disconnect()
-            return@withContext try {
-                JSONObject(responseText).apply { put("http_status", code) }
+            try {
+                val url = URL("${prefs.backendUrl}$path")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Cookie", "sinbha_session=$token")
+                    setRequestProperty("X-Requested-With", "XMLHttpRequest")
+                    setRequestProperty("X-Client-Version", BuildConfig.VERSION_NAME)
+                    connectTimeout = 12000
+                    readTimeout = readTimeoutMs
+                    doOutput = true
+                }
+                OutputStreamWriter(conn.outputStream).use { it.write(bodyObj.toString()) }
+                val code = conn.responseCode
+                if (code == 401 || code == 403) {
+                    conn.disconnect()
+                    return@withContext JSONObject().apply { put("auth_required", true) }
+                }
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val responseText = stream?.let { BufferedReader(InputStreamReader(it)).use { r -> r.readText() } } ?: "{}"
+                conn.disconnect()
+                return@withContext try {
+                    JSONObject(responseText).apply { put("http_status", code) }
+                } catch (e: Exception) {
+                    JSONObject().apply {
+                        put("http_status", code)
+                        put("error", responseText)
+                    }
+                }
             } catch (e: Exception) {
-                JSONObject().apply {
-                    put("http_status", code)
-                    put("error", responseText)
+                e.printStackTrace()
+                return@withContext JSONObject().apply {
+                    put("error", e.message ?: "Network error")
                 }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            return@withContext JSONObject().apply {
-                put("error", e.message ?: "Network error")
-            }
         }
+
+    suspend fun sendChat(message: String, tzOffsetMins: Int, tzName: String): JSONObject? {
+        val body = JSONObject().apply {
+            put("message", message)
+            put("tz_offset_minutes", tzOffsetMins)
+            put("timezone", tzName)
+        }
+        return postUserSessionJson("/api/chat", body, readTimeoutMs = 45000)
+    }
+
+    suspend fun confirmTaskProposal(proposalId: Int?, reminders: JSONArray?, chosenTime: String?): JSONObject? {
+        val body = JSONObject().apply {
+            if (proposalId != null && proposalId > 0) put("proposal_id", proposalId)
+            if (reminders != null) put("reminders", reminders)
+            if (!chosenTime.isNullOrBlank()) put("chosen_time", chosenTime)
+        }
+        return postUserSessionJson("/api/tasks/confirm", body, readTimeoutMs = 15000)
+    }
+
+    suspend fun cancelTaskProposal(): JSONObject? {
+        return postUserSessionJson("/api/tasks/cancel", JSONObject(), readTimeoutMs = 12000)
+    }
+
+    suspend fun confirmAction(action: String): JSONObject? {
+        val body = JSONObject().apply { put("action", action) }
+        return postUserSessionJson("/api/confirm-action", body, readTimeoutMs = 15000)
     }
 
     suspend fun fetchUpcomingReminders(): List<ReminderItem>? = withContext(Dispatchers.IO) {

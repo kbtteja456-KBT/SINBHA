@@ -450,6 +450,90 @@ html, body {
   cursor: wait;
 }
 
+.qc-proposal-card {
+  align-self: stretch;
+  background: #fffaf5;
+  border: 1.5px solid #fbcfe8;
+  border-radius: 13px;
+  padding: 9px 10px;
+  font-size: 0.77rem;
+  color: #1f2937;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.qc-proposal-title {
+  font-weight: 700;
+  color: #9d174d;
+  font-size: 0.8rem;
+}
+
+.qc-proposal-due {
+  font-size: 0.73rem;
+  color: #be123c;
+  font-weight: 600;
+}
+
+.qc-proposal-rem {
+  font-size: 0.71rem;
+  color: #475569;
+}
+
+.qc-ambig-row,
+.qc-proposal-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qc-card-btn {
+  border: none;
+  border-radius: 9px;
+  padding: 5px 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.qc-card-btn-confirm {
+  background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+  color: #ffffff;
+}
+
+.qc-card-btn-cancel {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.qc-card-btn-choice {
+  background: #ffffff;
+  color: #be123c;
+  border: 1px solid #fda4af;
+}
+
+.qc-card-btn-choice.selected {
+  background: #be123c;
+  color: #ffffff;
+}
+
+.qc-card-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.qc-receipt-badge {
+  align-self: flex-start;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  border-radius: 10px;
+  padding: 5px 9px;
+  font-size: 0.72rem;
+  max-width: 92%;
+}
+
 @keyframes popupSlideIn {
   0% { opacity: 0; transform: translateY(14px) scale(0.95); }
   100% { opacity: 1; transform: translateY(0) scale(1); }
