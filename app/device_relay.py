@@ -18,6 +18,7 @@ from fastapi import WebSocket
 
 from app import database as db
 from app.command_schema import (
+    DEFAULT_PLATFORM_SUPPORTED_TOOLS,
     SUPPORTED_COMMAND_TYPES,
     unwrap_command_packet,
     validate_command_packet,
@@ -77,13 +78,8 @@ class CommandRelayManager:
         self.command_updates: Dict[int, List[dict]] = {}
 
     DEFAULT_SUPPORTED_TOOLS = {
-        "windows": [
-            "find_installed_app", "open_app", "open_url", "send_note",
-            "type_text", "press_keys", "lock_screen", "sync_tasks"
-        ],
-        "android": [
-            "open_app", "open_url", "send_note", "ring_phone", "sync_tasks"
-        ],
+        "windows": list(DEFAULT_PLATFORM_SUPPORTED_TOOLS["windows"]),
+        "android": list(DEFAULT_PLATFORM_SUPPORTED_TOOLS["android"]),
         "web": [
             "send_note", "open_url", "sync_tasks"
         ]
@@ -150,15 +146,17 @@ class CommandRelayManager:
         last_http_status: Optional[int] = None,
     ) -> dict:
         """Consolidated single-write update for device capabilities, telemetry, and presence."""
-        tools = supported_tools or self.get_default_supported_tools(platform)
+        key = (user_id, device_id)
+        existing_caps = self.device_capabilities.get(key) or {}
+        existing_tools = existing_caps.get("supported_tools")
+        tools = supported_tools if supported_tools else (existing_tools or self.get_default_supported_tools(platform))
         caps = {
             "platform": platform,
             "app_version": app_version,
             "supported_tools": tools,
-            "installed_apps": installed_apps or [],
+            "installed_apps": installed_apps if installed_apps is not None else existing_caps.get("installed_apps", []),
             "updated_at": time.time(),
         }
-        key = (user_id, device_id)
         self.device_capabilities[key] = caps
         if installed_apps is not None:
             self.device_installed_apps[key] = installed_apps
@@ -181,7 +179,7 @@ class CommandRelayManager:
             battery=battery,
             is_charging=is_charging,
             client_version=str(app_version).strip() if app_version else None,
-            supported_tools=tools,
+            supported_tools=supported_tools if supported_tools is not None else None,
             installed_apps=apps_to_write,
             last_error=last_error,
             last_http_status=last_http_status,
@@ -1020,6 +1018,12 @@ class CommandRelayManager:
 
         # Step C2.7 Item 3: Check if target client supports this command type (use loaded record or memory first)
         supported_tools = target_dev.get("supported_tools") or mem_caps.get("supported_tools") or self.get_default_supported_tools(target_dev.get("platform"))
+        if supported_tools:
+            s_set = set(supported_tools)
+            stale_android = {"open_app", "open_url", "send_note", "ring_phone", "sync_tasks"}
+            stale_windows = {"find_installed_app", "open_app", "open_url", "send_note", "type_text", "press_keys", "lock_screen", "sync_tasks"}
+            if (s_set == stale_android or s_set == stale_windows) and str(client_ver or "").startswith("1.4."):
+                supported_tools = self.get_default_supported_tools(target_dev.get("platform"))
         if not is_command_supported_by_device(cmd_type, target_dev.get("platform"), supported_tools):
             db.log_audit(
                 user_id,

@@ -65,6 +65,21 @@ class SinbhaCompanionService : Service() {
         const val PERSISTENT_CHANNEL_ID = "sinbha_companion_persistent_channel"
         const val PERSISTENT_NOTIF_ID = 2002
 
+        val SUPPORTED_TOOLS = listOf(
+            "open_app",
+            "open_url",
+            "open_settings",
+            "send_note",
+            "ring_phone",
+            "sync_tasks",
+            "emergency_stop",
+            "get_device_status",
+            "android_screen_task",
+            "accessibility_action",
+            "get_notifications",
+            "get_inbox"
+        )
+
         // Step C2.9 Item 1: Command trace buffer (max 50 items)
         private val commandTraceBuffer = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
 
@@ -386,18 +401,9 @@ class SinbhaCompanionService : Service() {
                             })
                         }
                         val toolsArr = JSONArray().apply {
-                            put("open_app")
-                            put("open_url")
-                            put("open_settings")
-                            put("send_note")
-                            put("ring_phone")
-                            put("sync_tasks")
-                            put("emergency_stop")
-                            put("get_device_status")
-                            put("android_screen_task")
-                            put("accessibility_action")
-                            put("get_notifications")
-                            put("get_inbox")
+                            for (t in SUPPORTED_TOOLS) {
+                                put(t)
+                            }
                         }
                         val accStatus = getAccessibilityStatus(applicationContext)
                         val handshake = JSONObject().apply {

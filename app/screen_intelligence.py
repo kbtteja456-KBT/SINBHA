@@ -1396,12 +1396,20 @@ async def try_fast_local_command(
                         matched_app = False
 
                 if matched_app:
-                    from app.agent_tools import handle_open_app
-                    res = await handle_open_app(
-                        user_id,
-                        {"name": open_target, "target_device": dev_kind},
-                        ctx,
-                    )
+                    if open_target == "google" and not dev_res["is_phone"]:
+                        from app.agent_tools import handle_open_url
+                        res = await handle_open_url(
+                            user_id,
+                            {"url": "https://www.google.com", "target_device": dev_kind},
+                            ctx,
+                        )
+                    else:
+                        from app.agent_tools import handle_open_app
+                        res = await handle_open_app(
+                            user_id,
+                            {"name": open_target, "target_device": dev_kind},
+                            ctx,
+                        )
                     elapsed_ms = int((time.time() - t_open) * 1000)
                     return {
                         "reply": res.get("message") or f"Opened {open_target}.",
@@ -1409,9 +1417,9 @@ async def try_fast_local_command(
                         "action_receipt": {
                             "status": res.get("status") or ("succeeded" if res.get("success") else "failed"),
                             "device": dev_res["device_name"],
-                            "route": "fast_local_app",
+                            "route": "fast_local_url" if (open_target == "google" and not dev_res["is_phone"]) else "fast_local_app",
                             "evidence": res.get("message") or "",
-                            "tool": "open_app",
+                            "tool": "open_url" if (open_target == "google" and not dev_res["is_phone"]) else "open_app",
                             "elapsed_ms": elapsed_ms,
                         },
                         "trace": {"fast_path": True, "elapsed_ms": elapsed_ms},

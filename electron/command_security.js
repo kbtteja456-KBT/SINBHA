@@ -18,6 +18,7 @@ const ALLOWED_APP_TARGETS = {
   'whatsapp': { type: 'protocol', target: 'whatsapp:', expected: ['WhatsApp.exe', 'WhatsApp.Root.exe'] },
   'spotify': { type: 'protocol', target: 'spotify:', expected: ['Spotify.exe'] },
   'youtube': { type: 'url', target: 'https://youtube.com', expected: ['chrome.exe', 'msedge.exe'] },
+  'google': { type: 'url', target: 'https://www.google.com', expected: ['chrome.exe', 'msedge.exe'] },
   'snapchat': { type: 'url', target: 'https://web.snapchat.com', expected: ['chrome.exe', 'msedge.exe'] },
   'instagram': { type: 'url', target: 'https://www.instagram.com', expected: ['chrome.exe', 'msedge.exe'] },
   'notepad': { type: 'binary', binary: 'notepad.exe', args: [], expected: ['Notepad.exe', 'notepad.exe'] },

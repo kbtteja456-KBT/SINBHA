@@ -552,3 +552,45 @@ class TestScreenIntelligenceAndCodingAssistant:
             ok, b64, img, err = sa.capture_primary_screen()
             assert ok is False and "Pillow" in (err or "")
             assert sa.crop_screen_region(None, 10, 10) == ""
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_preserves_accessibility_action_and_windows_google_url(self):
+        from app.device_relay import CommandRelayManager
+
+        uid, _ = _setup_verified_user_and_devices()
+        rm = CommandRelayManager()
+        assert "accessibility_action" in rm.get_default_supported_tools("android")
+        assert "desktop_screen_action" in rm.get_default_supported_tools("windows")
+
+        # Initial WS handshake sets accessibility_action + open_settings
+        rm.sync_device_status(
+            uid,
+            "android_phone_1",
+            platform="android",
+            app_version="1.4.44",
+            supported_tools=["open_app", "accessibility_action", "open_settings"],
+        )
+        # Subsequent HTTP heartbeat without supported_tools must NOT wipe out accessibility_action
+        rm.sync_device_status(
+            uid,
+            "android_phone_1",
+            platform="android",
+            app_version="1.4.44",
+            supported_tools=None,
+            battery=80,
+        )
+        assert "accessibility_action" in rm.get_device_supported_tools(uid, "android_phone_1", "android")
+
+        # Windows "Open Google" routes via open_url (https://www.google.com) cleanly
+        mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "win_laptop_1"): MagicMock()}
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.get_device_supported_tools.return_value = ["open_app", "open_url", "open_settings", "desktop_screen_action"]
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"url": "https://www.google.com"}}
+        )
+        r_g = await try_fast_local_command(uid, "OPEN GOOGLE", mock_relay, db_module=db, source_device="laptop")
+        assert r_g is not None
+        assert r_g["action_receipt"]["tool"] == "open_url"
+        assert r_g["action_receipt"]["status"] == "succeeded"

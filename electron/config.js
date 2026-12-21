@@ -19,6 +19,10 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.45': [
+      '🧠 Fixed "that command isn\'t supported on your phone" & screen snapshot errors by keeping accessibility_action & desktop_screen_action intact across heartbeats',
+      '🌐 Fixed "Open Google" on Windows to launch https://www.google.com directly in your browser'
+    ],
     '1.4.44': [
       '🛠️ Fixed Windows Electron startup SyntaxError by consolidating duplicate lastDesktopHeartbeatTime declaration in electron/main.js'
     ],

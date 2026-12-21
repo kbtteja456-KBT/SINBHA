@@ -553,6 +553,12 @@ class SinbhaApiClient(private val context: Context) {
                 if (installedApps != null && installedApps.length() > 0) {
                     put("installed_apps", installedApps)
                 }
+                val toolsArr = JSONArray().apply {
+                    for (t in SinbhaCompanionService.SUPPORTED_TOOLS) {
+                        put(t)
+                    }
+                }
+                put("supported_tools", toolsArr)
             }.toString()
 
             OutputStreamWriter(conn.outputStream).use { it.write(body) }
