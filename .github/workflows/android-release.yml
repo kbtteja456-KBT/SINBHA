@@ -37,6 +37,7 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
 
       - name: Install NPM Dependencies
         run: npm ci
@@ -73,14 +74,25 @@ jobs:
         run: |
           cd android
           set -o pipefail
-          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee ../build_android.log || {
+          ATTEMPT=1
+          MAX_ATTEMPTS=2
+          while true; do
+            if ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee ../build_android.log; then
+              break
+            fi
+            if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ] && grep -qE "(429|Too Many Requests|Read timed out|Connection reset)" ../build_android.log; then
+              echo "Transient Maven/network error detected; retrying Gradle build in 10s..."
+              ATTEMPT=$((ATTEMPT + 1))
+              sleep 10
+              continue
+            fi
             ERR=$(grep -A 8 -E "(What went wrong|e: )" ../build_android.log | head -n 25 | tr '\r\n' ' ' | sed 's/[^a-zA-Z0-9 .:()\/_-]/ /g')
             if [ -z "$ERR" ]; then
               ERR=$(grep -C 3 "FAILURE" ../build_android.log | head -n 25 | tr '\r\n' ' ' | sed 's/[^a-zA-Z0-9 .:()\/_-]/ /g')
             fi
             echo "::error title=Gradle Error::$ERR"
             exit 1
-          }
+          done
 
       - name: Upload Build Log on Failure
         if: failure()
