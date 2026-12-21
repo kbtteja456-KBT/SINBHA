@@ -512,3 +512,43 @@ class TestScreenIntelligenceAndCodingAssistant:
         main_js = Path("electron/main.js").read_text(encoding="utf-8")
         assert "lastDesktopPendingPollTime" in main_js
         assert "const minPollInterval = wsOpen ? 12000 : 1200;" in main_js
+
+    def test_pure_greeting_zero_tools_and_fallback_key2_order(self):
+        from app.agent_loop import _get_fallback_candidates
+        from app.device_relay import CommandRelayManager
+        import app.screen_agent as sa
+
+        all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
+        prior_history = [
+            {"role": "user", "content": "What are you seeing now?"},
+            {"role": "assistant", "content": "Checking your screen..."},
+        ]
+        # Pure greeting must return zero tools (no inspect_screen trigger or 3.5k token bloat)
+        assert _select_relevant_tools(all_names, default_registry, "Hello", prior_history, []) == []
+        assert _select_relevant_tools(all_names, default_registry, "Hey!!", prior_history, []) == []
+
+        # _get_fallback_candidates must retain GROQ_API_KEY2 even when model matches primary key1 model
+        fake_chain = [
+            {"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "k1", "endpoint": "e1"},
+            {"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "k2", "endpoint": "e1"},
+            {"provider": "gemini", "model": "gemini-2.5-flash", "api_key": "g1", "endpoint": "e2"},
+        ]
+        with patch("app.agent_loop.build_ordered_provider_chain", return_value=fake_chain):
+            cands = _get_fallback_candidates(fake_chain[0])
+        assert cands[0]["api_key"] == "k2"
+        assert cands[1]["provider"] == "gemini"
+
+        # 'google' must prefer Google App / Chrome rather than YouTube/Files on vendor prefix
+        rm = CommandRelayManager()
+        apps = [
+            {"name": "YouTube", "package": "com.google.android.youtube"},
+            {"name": "Google", "package": "com.google.android.googlequicksearchbox"},
+        ]
+        m = rm.resolve_installed_apps_candidates(1, "d1", "google", limit=1, preloaded_apps=apps)
+        assert m[0]["package"] == "com.google.android.googlequicksearchbox"
+
+        # screen_agent handles missing PIL gracefully without ModuleNotFoundError
+        with patch.object(sa, "Image", None):
+            ok, b64, img, err = sa.capture_primary_screen()
+            assert ok is False and "Pillow" in (err or "")
+            assert sa.crop_screen_region(None, 10, 10) == ""

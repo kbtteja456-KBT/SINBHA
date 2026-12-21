@@ -486,41 +486,48 @@ class AgentResult:
 def _get_fallback_candidates(creds: dict) -> List[dict]:
     """
     Returns ordered list of fallback credentials to attempt if primary call fails.
-    Prioritizes models with separate quotas on the verified active provider before alternate providers.
-    Uses build_ordered_provider_chain to respect lockouts, health, and priorities.
+    Prioritizes alternate keys and providers with completely separate rate limits/quotas
+    (e.g., GROQ_API_KEY2, Gemini Flash, OpenRouter) BEFORE trying another model on the
+    same rate-limited key/provider.
     """
     candidates = []
     provider = creds.get("provider", "").lower()
     model = creds.get("model", "")
+    primary_key = creds.get("api_key", "")
 
-    # 1. Secondary models on current provider with separate quotas
+    def _add_unique(cand: dict):
+        ckey = (cand.get("provider", "").lower(), cand.get("model", ""), cand.get("api_key", ""))
+        pkey = (provider, model, primary_key)
+        if ckey == pkey:
+            return
+        if not any((c.get("provider", "").lower(), c.get("model", ""), c.get("api_key", "")) == ckey for c in candidates):
+            candidates.append(cand)
+
+    # 1. Separate keys & alternate providers first (independent rate limits / 1M+ TPM on Gemini)
+    full_chain = build_ordered_provider_chain(active_pref="auto")
+    for c in full_chain:
+        _add_unique(c)
+
+    # 2. Secondary models on current provider as last-resort backup
     if provider == "groq":
         for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
             if sec_model != model and not telemetry.is_locked_out(f"groq:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
                 fb["reasoning_effort"] = "low"
-                candidates.append(fb)
+                _add_unique(fb)
     elif provider == "gemini":
         for sec_model in ("gemini-3-flash-preview", "gemini-2.5-flash"):
             if sec_model != model and not telemetry.is_locked_out(f"gemini:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
-                candidates.append(fb)
+                _add_unique(fb)
     elif provider == "openrouter":
         for sec_model in ("google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct"):
             if sec_model != model and not telemetry.is_locked_out(f"openrouter:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
-                candidates.append(fb)
-
-    # 2. Add alternate providers from the ordered provider chain
-    full_chain = build_ordered_provider_chain(active_pref="auto")
-    for c in full_chain:
-        if c.get("provider") == provider and c.get("model") == model:
-            continue
-        if not any(cand.get("provider") == c.get("provider") and cand.get("model") == c.get("model") for cand in candidates):
-            candidates.append(c)
+                _add_unique(fb)
 
     return candidates
 
@@ -549,6 +556,16 @@ def _select_relevant_tools(
     Cuts base prompt input from ~6,150 tokens down to ~1,300-2,000 tokens so Groq's
     8,000 TPM limit doesn't trip 429 rate-limit retries.
     """
+    clean_user = " ".join((user_message or "").lower().replace(".", "").replace("!", "").replace("?", "").split())
+    pure_greetings = {
+        "hi", "hii", "hiii", "hello", "helloo", "helo", "hey", "heyy",
+        "good morning", "good afternoon", "good evening", "good night",
+        "how are you", "how r u", "whats up", "what's up", "sup",
+        "thanks", "thank you", "ok", "okay", "bro", "broo", "brooo", "nice", "cool"
+    }
+    if clean_user in pure_greetings:
+        return []
+
     core_tools = {
         "create_task", "complete_task", "delete_task",
         "remember_fact", "forget_fact",
@@ -556,16 +573,16 @@ def _select_relevant_tools(
         "list_devices", "open_app", "open_url", "open_settings",
     }
 
+    recent_tools = {a.get("tool") for a in (active_task_history or []) if a.get("tool")}
+    user_lower = (user_message or "").lower()
+    has_followup = bool(recent_tools) and any(
+        w in f" {user_lower} " for w in (" it ", " that ", " this ", " again", " next", " second", " first", " yes", " now", " press ", " enter", " cancel", " send")
+    )
     recent_text_parts = [user_message or ""]
-    if chat_history:
+    if has_followup and chat_history:
         for m in chat_history[-2:]:
             recent_text_parts.append(str(m.get("content", "")))
     ctx_text = " ".join(recent_text_parts).lower()
-
-    recent_tools = {a.get("tool") for a in (active_task_history or []) if a.get("tool")}
-    has_followup = bool(recent_tools) and any(
-        w in ctx_text for w in ("it", "that", "this", "again", "next", "second", "first", "do ", "yes", "now", "press", "enter", "cancel", "send")
-    )
 
     selected = set(core_tools)
 

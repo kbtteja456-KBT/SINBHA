@@ -21,7 +21,10 @@ import base64
 import ctypes
 import asyncio
 from typing import Dict, List, Optional, Tuple, Any
-from PIL import Image
+try:
+    from PIL import Image
+except ImportError:
+    Image = None
 
 from app import database as db
 from app.ai_brain import get_llm_credentials
@@ -86,12 +89,14 @@ def is_active_window_sensitive() -> Tuple[bool, str]:
     return False, ""
 
 
-def capture_primary_screen() -> Tuple[bool, Optional[str], Optional[Image.Image], Optional[str]]:
+def capture_primary_screen() -> Tuple[bool, Optional[str], Optional[Any], Optional[str]]:
     """
     Captures primary screen using DPI-aware GDI BitBlt.
     Returns: (success, base64_jpeg, pil_image, error_reason)
     Ephemeral: Never saved to disk or server database.
     """
+    if Image is None:
+        return False, None, None, "Pillow image helper is unavailable in this server environment."
     sensitive, title = is_active_window_sensitive()
     if sensitive:
         return False, None, None, f"SENSITIVE_WINDOW_BLOCKED: Focused window '{title}' is in the never-capture privacy list."
@@ -162,8 +167,10 @@ def capture_primary_screen() -> Tuple[bool, Optional[str], Optional[Image.Image]
         return False, None, None, f"Screen capture failed: {str(e)}"
 
 
-def crop_screen_region(img: Image.Image, x: int, y: int, radius: int = 140) -> str:
+def crop_screen_region(img: Any, x: int, y: int, radius: int = 140) -> str:
     """Creates a base64 crop around coordinates for confirmation cards."""
+    if img is None or Image is None:
+        return ""
     try:
         width, height = img.size
         left = max(0, x - radius)

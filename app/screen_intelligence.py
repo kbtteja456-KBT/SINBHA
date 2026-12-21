@@ -1309,7 +1309,7 @@ async def try_fast_local_command(
             "next", "previous", "result", "results", "website", "site", "page",
             "link", "url", "problem", "question", "error", "video", "file",
             "document", "doc", "folder", "chat", "article", "tab", "window",
-            "google", "search", "code", "editor", "project",
+            "search", "code", "editor", "project",
         }
         words = open_target.split()
         has_url_chars = any(ch in open_target for ch in (".", "/", ":", "?"))
@@ -1331,7 +1331,7 @@ async def try_fast_local_command(
                 "notifications settings": "notifications",
             }
             common_apps = {
-                "whatsapp", "youtube", "chrome", "instagram", "snapchat", "telegram",
+                "whatsapp", "youtube", "chrome", "google", "instagram", "snapchat", "telegram",
                 "spotify", "calculator", "calc", "camera", "gmail", "maps", "clock",
                 "contacts", "messages", "gallery", "photos", "files", "notepad",
                 "explorer", "vscode", "edge", "firefox", "word", "excel",
@@ -1355,9 +1355,14 @@ async def try_fast_local_command(
                 }
                 t_open = time.time()
                 active_ws_map = getattr(relay_manager, "active_websockets", None)
-                has_live_ws = isinstance(active_ws_map, dict) and (user_id, dev_res["device_id"]) in active_ws_map
+                mem_active_map = getattr(relay_manager, "_mem_last_active", None)
+                dev_key = (user_id, dev_res["device_id"])
+                has_live_conn = (
+                    (isinstance(active_ws_map, dict) and dev_key in active_ws_map)
+                    or (isinstance(mem_active_map, dict) and dev_key in mem_active_map)
+                )
                 is_mock_relay = hasattr(getattr(relay_manager, "relay_command", None), "assert_called")
-                if not (has_live_ws or is_mock_relay):
+                if not (has_live_conn or is_mock_relay):
                     return None
                 if open_target in settings_pages:
                     from app.agent_tools import handle_open_settings

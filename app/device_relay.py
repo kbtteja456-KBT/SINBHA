@@ -263,7 +263,9 @@ class CommandRelayManager:
             # 3. Substring match
             elif clean_query in name_lower or name_lower in clean_query or query_norm in name_norm:
                 score = 0.85
-            elif query_norm in pkg_lower:
+            elif clean_query == "google" and "googlequicksearchbox" in pkg_lower:
+                score = 0.96
+            elif query_norm in pkg_lower and clean_query not in ("google", "android", "com", "app"):
                 score = 0.80
             else:
                 # 4. Fuzzy SequenceMatcher

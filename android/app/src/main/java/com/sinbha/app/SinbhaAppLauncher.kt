@@ -55,6 +55,7 @@ object SinbhaAppLauncher {
         "telegram" to listOf("org.telegram.messenger"),
         "spotify" to listOf("com.spotify.music"),
         "spotfy" to listOf("com.spotify.music"),
+        "google" to listOf("com.google.android.googlequicksearchbox", "com.android.chrome"),
         "chrome" to listOf("com.android.chrome"),
         "google chrome" to listOf("com.android.chrome"),
         "gmail" to listOf("com.google.android.gm"),
