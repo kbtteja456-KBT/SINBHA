@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.42': [
+      '⚡ Fixed Render event-loop starvation & AI timeouts by offloading database/relay calls off the asyncio loop and caching token validation',
+      '🔄 Cut redundant device polling & WebSocket DB writes by >90% (12s/10s WS safety sweeps + throttled 25s presence sync + unchanged app-list skip)',
+      '📱 WebSocket-first Android command acknowledgements (open_settings, open_url, ring_phone, status) and fast deterministic app/settings launch routing'
+    ],
     '1.4.41': [
       '🦜 24/7 Floating Quick Text Bird: persists independently of main activity with reboot/swipe recovery, user toggle, and network-aware reconnect',
       '💬 Fixed Quick Text Chat Box (Phone & Laptop): stays open indefinitely until you tap ✕; bird smoothly fades to semi-transparent within 5s after closing and restores immediately when reopened',

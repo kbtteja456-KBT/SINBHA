@@ -54,6 +54,9 @@ class CommandRelayManager:
         self.device_installed_apps: Dict[Tuple[int, str], list] = {}
         self.device_telemetry: Dict[Tuple[int, str], dict] = {}
         self._lifecycle_waiters: Dict[str, Any] = {}
+        self._mem_last_active: Dict[Tuple[int, str], float] = {}
+        self._last_ping_db_write: Dict[Tuple[int, str], float] = {}
+        self._installed_apps_sig: Dict[Tuple[int, str], str] = {}
 
         # Replay protection cache: command_id -> timestamp (pruned after 300s)
         self.seen_command_ids: Dict[str, float] = {}
@@ -114,12 +117,74 @@ class CommandRelayManager:
         }
         self.device_capabilities[(user_id, device_id)] = caps
         self.device_installed_apps[(user_id, device_id)] = installed_apps or []
+        apps_to_write = installed_apps
+        if installed_apps is not None and not getattr(db, "is_sqlite", False):
+            sig = f"{len(installed_apps)}:{installed_apps[0].get('package') if installed_apps else ''}:{installed_apps[-1].get('package') if installed_apps else ''}"
+            if self._installed_apps_sig.get((user_id, device_id)) == sig:
+                apps_to_write = None
+            else:
+                self._installed_apps_sig[(user_id, device_id)] = sig
         db.update_device_presence(
             user_id=user_id,
             device_id=device_id,
             client_version=app_version,
             supported_tools=tools,
-            installed_apps=installed_apps,
+            installed_apps=apps_to_write,
+            platform=platform,
+        )
+        self._mem_last_active[(user_id, device_id)] = time.time()
+        self._last_ping_db_write[(user_id, device_id)] = time.time()
+        return caps
+
+    def sync_device_status(
+        self,
+        user_id: int,
+        device_id: str,
+        platform: str,
+        app_version: str,
+        supported_tools: Optional[List[str]] = None,
+        installed_apps: Optional[List[dict]] = None,
+        battery: Optional[int] = None,
+        is_charging: Optional[bool] = None,
+        last_error: Optional[str] = None,
+        last_http_status: Optional[int] = None,
+    ) -> dict:
+        """Consolidated single-write update for device capabilities, telemetry, and presence."""
+        tools = supported_tools or self.get_default_supported_tools(platform)
+        caps = {
+            "platform": platform,
+            "app_version": app_version,
+            "supported_tools": tools,
+            "installed_apps": installed_apps or [],
+            "updated_at": time.time(),
+        }
+        key = (user_id, device_id)
+        self.device_capabilities[key] = caps
+        if installed_apps is not None:
+            self.device_installed_apps[key] = installed_apps
+
+        apps_to_write = installed_apps
+        if installed_apps is not None and not getattr(db, "is_sqlite", False):
+            sig = f"{len(installed_apps)}:{installed_apps[0].get('package') if installed_apps else ''}:{installed_apps[-1].get('package') if installed_apps else ''}"
+            if self._installed_apps_sig.get(key) == sig:
+                apps_to_write = None
+            else:
+                self._installed_apps_sig[key] = sig
+
+        now = time.time()
+        self._mem_last_active[key] = now
+        self._last_ping_db_write[key] = now
+        db.update_device_presence(
+            user_id=user_id,
+            device_id=device_id,
+            last_ping=True,
+            battery=battery,
+            is_charging=is_charging,
+            client_version=str(app_version).strip() if app_version else None,
+            supported_tools=tools,
+            installed_apps=apps_to_write,
+            last_error=last_error,
+            last_http_status=last_http_status,
             platform=platform,
         )
         return caps
@@ -321,7 +386,7 @@ class CommandRelayManager:
         }
 
         # Instant wakeup for any awaiting wait_for_command_completion coroutine
-        if status in ("succeeded", "failed", "executed", "needs_tap", "not_installed"):
+        if status in ("succeeded", "failed", "executed", "needs_tap", "not_installed", "sent_not_verified"):
             self._command_terminal_cache[cmd_id] = entry
             ev_pair = self._command_events.get(cmd_id)
             if ev_pair:
@@ -422,7 +487,7 @@ class CommandRelayManager:
         Includes 'not_installed' as a terminal status so negative checks resolve immediately.
         On timeout, compiles and returns the exact 6-stage lifecycle table and identifies first_missing_stage.
         """
-        terminal_statuses = ("succeeded", "failed", "executed", "needs_tap", "not_installed")
+        terminal_statuses = ("succeeded", "failed", "executed", "needs_tap", "not_installed", "sent_not_verified")
         cached_term = self._command_terminal_cache.pop(cmd_id, None)
         if cached_term and cached_term.get("status") in terminal_statuses:
             return cached_term
@@ -548,7 +613,11 @@ class CommandRelayManager:
 
     def register_websocket(self, user_id: int, device_id: str, websocket: WebSocket):
         """Registers a live device WebSocket connection and updates persistent DB presence."""
-        self.active_websockets[(user_id, device_id)] = websocket
+        key = (user_id, device_id)
+        self.active_websockets[key] = websocket
+        now = time.time()
+        self._mem_last_active[key] = now
+        self._last_ping_db_write[key] = now
         db.update_device_presence(user_id, device_id, last_ping=True, websocket_connected=True)
 
     def unregister_websocket(self, user_id: int, device_id: str, websocket: Optional[WebSocket] = None):
@@ -557,18 +626,41 @@ class CommandRelayManager:
         current = self.active_websockets.get(key)
         if current and (websocket is None or current == websocket):
             self.active_websockets.pop(key, None)
+            self._mem_last_active.pop(key, None)
+            self._last_ping_db_write.pop(key, None)
             db.update_device_presence(user_id, device_id, websocket_connected=False)
 
-    def mark_device_active(self, user_id: int, device_id: str):
-        """Marks device as actively communicating in the database."""
-        db.update_device_presence(user_id, device_id, last_ping=True)
+    def mark_device_active(
+        self,
+        user_id: int,
+        device_id: str,
+        websocket_connected: Optional[bool] = None,
+        force_db: bool = False,
+    ):
+        """Marks device as actively communicating; throttles non-SQLite DB writes to once per 25s."""
+        key = (user_id, device_id)
+        now = time.time()
+        self._mem_last_active[key] = now
+        last_write = self._last_ping_db_write.get(key, 0.0)
+        if force_db or getattr(db, "is_sqlite", False) or (now - last_write) >= 25.0:
+            self._last_ping_db_write[key] = now
+            db.update_device_presence(
+                user_id,
+                device_id,
+                last_ping=True,
+                websocket_connected=websocket_connected,
+            )
 
     def is_device_connected(self, user_id: int, device_id: str) -> bool:
         """
-        Checks if device has an active WebSocket or was actively communicating in the last 45s.
-        Uses database presence so all worker processes share exact connection state.
+        Checks if device has an active WebSocket or was actively communicating recently.
+        Uses volatile heartbeat timestamp first, then falls back to DB presence across workers.
         """
-        if (user_id, device_id) in self.active_websockets:
+        key = (user_id, device_id)
+        if key in self.active_websockets:
+            return True
+        mem_ts = self._mem_last_active.get(key)
+        if mem_ts and (time.time() - mem_ts) < 90.0:
             return True
         dev = db.get_device_presence(user_id, device_id)
         if not dev:
@@ -665,6 +757,9 @@ class CommandRelayManager:
         keys_to_disconnect = [k for k in self.active_websockets.keys() if k[0] == user_id]
         for k in keys_to_disconnect:
             self.active_websockets.pop(k, None)
+        for k in [k for k in self._mem_last_active.keys() if k[0] == user_id]:
+            self._mem_last_active.pop(k, None)
+            self._last_ping_db_write.pop(k, None)
         try:
             db.disconnect_user_websockets(user_id)
         except Exception:

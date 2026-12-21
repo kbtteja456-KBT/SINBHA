@@ -235,17 +235,60 @@ def get_client_ip(request: Request) -> str:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "127.0.0.1"
 
-# Short 30s volatile session cache for non-SQLite production DBs (cuts 1 Atlas RTT per request)
+# Short 30s volatile session & token caches for non-SQLite production DBs (cuts multiple Atlas RTTs per poll)
 _SESSION_CACHE: dict = {}
+_TOKEN_CACHE: dict = {}
 _SESSION_CACHE_TTL = 30.0
+
+async def _async_db(fn, *args, **kwargs):
+    """Runs synchronous DB / relay calls off the asyncio event loop for non-SQLite DBs (Mongo/Postgres)."""
+    if getattr(db, "is_sqlite", False):
+        return fn(*args, **kwargs)
+    return await asyncio.to_thread(fn, *args, **kwargs)
 
 def _invalidate_session_cache(token: Optional[str] = None, user_id: Optional[int] = None):
     if token:
         _SESSION_CACHE.pop(token, None)
+        for scope in ("sess", "dev", "cmd"):
+            _TOKEN_CACHE.pop((scope, token), None)
     if user_id is not None:
         stale = [k for k, v in _SESSION_CACHE.items() if (v[1] or {}).get("id") == user_id]
         for k in stale:
             _SESSION_CACHE.pop(k, None)
+        stale_tok = [k for k, v in _TOKEN_CACHE.items() if (v[1] or {}).get("id") == user_id]
+        for k in stale_tok:
+            _TOKEN_CACHE.pop(k, None)
+
+async def _resolve_cached_token_user(token: str, allow_dev: bool = True, allow_cmd: bool = True) -> Optional[dict]:
+    """Resolves session, device, or command token without blocking the event loop."""
+    if not token:
+        return None
+    if token.startswith("snb_cmd_"):
+        if not allow_cmd:
+            return None
+        scope = "cmd"
+        resolver = db.get_user_by_command_token
+    elif token.startswith("snb_dev_"):
+        if not allow_dev:
+            return None
+        scope = "dev"
+        resolver = db.get_user_by_device_token
+    else:
+        scope = "sess"
+        resolver = db.get_user_by_session
+
+    use_cache = not getattr(db, "is_sqlite", False)
+    cache_key = (scope, token)
+    if use_cache:
+        cached = _TOKEN_CACHE.get(cache_key)
+        if cached and (time.time() - cached[0]) < _SESSION_CACHE_TTL:
+            return cached[1]
+    user = await _async_db(resolver, token)
+    if user and use_cache:
+        if len(_TOKEN_CACHE) > 800:
+            _TOKEN_CACHE.clear()
+        _TOKEN_CACHE[cache_key] = (time.time(), user)
+    return user
 
 async def get_current_user_optional(request: Request) -> Optional[dict]:
     """Retrieves logged-in user if session is valid; else returns None."""
@@ -307,12 +350,12 @@ async def get_reminder_action_user(request: Request) -> dict:
         )
 
     if token.startswith("snb_dev_"):
-        user = db.get_user_by_device_token(token)
+        user = await _resolve_cached_token_user(token, allow_dev=True, allow_cmd=False)
         if not user:
             raise HTTPException(status_code=401, detail="Invalid or expired device token. Please log into the app again.")
         return user
 
-    user = db.get_user_by_session(token)
+    user = await _resolve_cached_token_user(token, allow_dev=False, allow_cmd=False)
     if not user:
         raise HTTPException(status_code=401, detail="Authentication required. Please log in.")
     return user
@@ -341,7 +384,7 @@ async def get_device_command_user(request: Request) -> dict:
         )
 
     if token.startswith("snb_cmd_"):
-        user = db.get_user_by_command_token(token)
+        user = await _resolve_cached_token_user(token, allow_dev=False, allow_cmd=True)
         if not user:
             raise HTTPException(
                 status_code=401,
@@ -349,7 +392,7 @@ async def get_device_command_user(request: Request) -> dict:
             )
         return user
     elif token.startswith("snb_dev_"):
-        user = db.get_user_by_device_token(token)
+        user = await _resolve_cached_token_user(token, allow_dev=True, allow_cmd=False)
         if not user:
             raise HTTPException(
                 status_code=401,
@@ -357,7 +400,7 @@ async def get_device_command_user(request: Request) -> dict:
             )
         return user
     else:
-        user = db.get_user_by_session(token)
+        user = await _resolve_cached_token_user(token, allow_dev=False, allow_cmd=False)
         if not user:
             raise HTTPException(status_code=401, detail="Invalid session token.")
         return user
@@ -615,11 +658,13 @@ async def logout_endpoint(request: Request, response: Response):
 
     if dev_token:
         # Requirement 1: Revoke only this device's token, not other devices!
-        db.revoke_device_token(dev_token)
+        _invalidate_session_cache(token=dev_token)
+        await _async_db(db.revoke_device_token, dev_token)
 
     if cmd_token:
         # Step C2.6 Item 1: Revoke this device's command token!
-        db.revoke_device_command_token(cmd_token)
+        _invalidate_session_cache(token=cmd_token)
+        await _async_db(db.revoke_device_command_token, cmd_token)
 
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return {"success": True, "message": "Logged out successfully 🐘"}
@@ -1367,7 +1412,7 @@ async def cancel_task_endpoint(user: dict = Depends(get_current_user)):
 async def check_reminders_endpoint(tz_offset_minutes: Optional[int] = None, user: dict = Depends(get_reminder_action_user)):
     """Returns tasks that need attention right now for the logged-in user."""
     user_id = user["id"]
-    if db.get_emergency_stopped(user_id):
+    if await _async_db(db.get_emergency_stopped, user_id):
         return {"reminder_needed": False, "task": None, "needing_bird": [], "count": 0, "emergency_stopped": True}
 
     now_dt = datetime.datetime.now()
@@ -1376,7 +1421,7 @@ async def check_reminders_endpoint(tz_offset_minutes: Optional[int] = None, user
         client_now = utc_now - datetime.timedelta(minutes=tz_offset_minutes)
         now_dt = client_now.replace(tzinfo=None)
 
-    needing = db.check_due_reminders(user_id, now_dt)
+    needing = await _async_db(db.check_due_reminders, user_id, now_dt)
     if needing:
         first = needing[0]
         return {
@@ -1403,21 +1448,27 @@ async def check_reminders_endpoint(tz_offset_minutes: Optional[int] = None, user
 @app.post("/api/reminders/fired")
 async def reminder_fired_endpoint(payload: ReminderFiredRequest, user: dict = Depends(get_reminder_action_user)):
     """Marks a reminder as fired for the logged-in user."""
-    ok = db.mark_reminder_fired(user["id"], payload.task_id, payload.reminder_id)
+    ok = await _async_db(db.mark_reminder_fired, user["id"], payload.task_id, payload.reminder_id)
     return {"success": ok}
 
 @app.post("/api/reminders/snooze")
 async def reminder_snooze_endpoint(payload: ReminderSnoozeRequest, user: dict = Depends(get_reminder_action_user)):
     """Snoozes a task's reminder for the logged-in user."""
-    ok = db.snooze_task(user["id"], payload.task_id, payload.minutes)
+    ok = await _async_db(db.snooze_task, user["id"], payload.task_id, payload.minutes)
     return {"success": ok}
 
 @app.get("/api/reminders/upcoming")
 async def get_upcoming_reminders_endpoint(user: dict = Depends(get_reminder_action_user)):
     """Returns upcoming pending reminders for native Android exact alarm scheduling."""
     user_id = user["id"]
-    emergency_stopped = db.get_emergency_stopped(user_id)
-    settings = db.get_all_settings(user_id)
+    if getattr(db, "is_sqlite", False):
+        emergency_stopped = db.get_emergency_stopped(user_id)
+        settings = db.get_all_settings(user_id)
+    else:
+        emergency_stopped, settings = await asyncio.gather(
+            _async_db(db.get_emergency_stopped, user_id),
+            _async_db(db.get_all_settings, user_id),
+        )
     if emergency_stopped:
         return {
             "reminders": [],
@@ -1425,11 +1476,18 @@ async def get_upcoming_reminders_endpoint(user: dict = Depends(get_reminder_acti
             "settings": settings
         }
 
-    user_name = db.get_user_display_name(user_id)
+    if getattr(db, "is_sqlite", False):
+        user_name = db.get_user_display_name(user_id)
+        all_tasks = db.get_all_tasks(user_id)
+    else:
+        user_name, all_tasks = await asyncio.gather(
+            _async_db(db.get_user_display_name, user_id),
+            _async_db(db.get_all_tasks, user_id),
+        )
     default_sound_mode = settings.get("reminder_sound_mode", "alarm_tone")
     default_song_uri = settings.get("reminder_custom_song_uri", "")
 
-    pending_tasks = [t for t in db.get_all_tasks(user_id) if t["status"] == "pending"]
+    pending_tasks = [t for t in all_tasks if t["status"] == "pending"]
     reminders_list = []
     for t in pending_tasks:
         clean_task_title = (t.get("title") or "your task").strip()
@@ -1597,10 +1655,12 @@ async def revoke_device_tokens_endpoint(request: Request, user: dict = Depends(g
         pass
 
     if dev_token:
-        db.revoke_device_token(dev_token)
+        _invalidate_session_cache(token=dev_token)
+        await _async_db(db.revoke_device_token, dev_token)
         return {"success": True, "message": "Specific device token revoked."}
 
-    db.revoke_user_device_tokens(user["id"])
+    _invalidate_session_cache(user_id=user["id"])
+    await _async_db(db.revoke_user_device_tokens, user["id"])
     return {"success": True, "message": "All mobile companion device tokens revoked."}
 
 # ----------------- App Version Gate & Lockout Guard (Requirement 1 & 4) -----------------
@@ -2152,13 +2212,14 @@ async def revoke_device_endpoint(device_id: str, permanent: bool = False, user: 
         if not existing:
             raise HTTPException(status_code=404, detail="Device not found.")
 
+        _invalidate_session_cache(user_id=user["id"])
         relay_manager.unregister_websocket(user["id"], clean_id)
 
         if permanent or existing.get("status") == "revoked":
-            db.delete_device(user["id"], clean_id)
+            await _async_db(db.delete_device, user["id"], clean_id)
             return {"success": True, "message": f"Device '{existing['name']}' deleted permanently."}
 
-        revoked = db.revoke_device(user["id"], clean_id)
+        revoked = await _async_db(db.revoke_device, user["id"], clean_id)
         return {"success": True, "message": f"Device '{revoked['name']}' revoked immediately.", "device": revoked}
     except HTTPException:
         raise
@@ -2173,7 +2234,8 @@ async def disconnect_all_devices_endpoint(request: Request, user: dict = Depends
     Step 17 Item 5: Sends security alert email.
     """
     client_ip = get_client_ip(request)
-    count = db.disconnect_all_devices(user["id"])
+    _invalidate_session_cache(user_id=user["id"])
+    count = await _async_db(db.disconnect_all_devices, user["id"])
     relay_manager.on_disconnect_all(user["id"])
     email_service.send_security_alert_disconnect_all(user["email"], count, client_ip)
     return {
@@ -2213,23 +2275,27 @@ async def get_pending_commands_endpoint(device_id: str, request: Request, user: 
     Scoped to device command token or full user session.
     """
     clean_id = device_id.strip()
-    q_ver = request.query_params.get("version") or request.headers.get("x-client-version") or request.headers.get("X-Client-Version")
-    if q_ver and str(q_ver).strip():
-        db.update_device_presence(user["id"], clean_id, client_version=str(q_ver).strip())
-
-    dev = db.get_device_by_id(user["id"], clean_id)
+    dev = await _async_db(db.get_device_by_id, user["id"], clean_id)
     if dev and dev["status"] == "pending":
         strict_pairing = os.getenv("STRICT_DEVICE_PAIRING", "false").lower() == "true"
         auto_connect = not strict_pairing and os.getenv("AUTO_CONNECT_DEVICES", "true").lower() == "true"
         if auto_connect:
-            dev = db.create_or_register_device(user["id"], clean_id, name=dev.get("name"), platform=dev.get("platform"))
+            dev = await _async_db(db.create_or_register_device, user["id"], clean_id, name=dev.get("name"), platform=dev.get("platform"))
     if not dev or dev["status"] != "trusted":
         raise HTTPException(status_code=403, detail="Device is not trusted or does not belong to you.")
 
-    relay_manager.mark_device_active(user["id"], clean_id)
-    db.update_device_last_seen(clean_id)
+    q_ver = request.query_params.get("version") or request.headers.get("x-client-version") or request.headers.get("X-Client-Version")
+    clean_ver = str(q_ver).strip() if (q_ver and str(q_ver).strip()) else None
+    if clean_ver and clean_ver != dev.get("client_version"):
+        await _async_db(db.update_device_presence, user["id"], clean_id, client_version=clean_ver, last_ping=True)
+        relay_manager._mem_last_active[(user["id"], clean_id)] = time.time()
+        relay_manager._last_ping_db_write[(user["id"], clean_id)] = time.time()
+    else:
+        await _async_db(relay_manager.mark_device_active, user["id"], clean_id)
+        if getattr(db, "is_sqlite", False):
+            db.update_device_last_seen(clean_id)
 
-    commands = relay_manager.get_pending_offline_commands(user["id"], clean_id)
+    commands = await _async_db(relay_manager.get_pending_offline_commands, user["id"], clean_id)
     return {"commands": commands}
 
 @app.post("/api/devices/commands/{command_id}/ack")
@@ -2241,7 +2307,7 @@ async def ack_device_command_endpoint(command_id: str, payload: DeviceCommandAck
     st = payload.status or "succeeded"
     if st in ("executed", "ack"):
         # Preserve any truthful terminal status already reported via /command-status (never turn failed into succeeded)
-        existing = db.get_device_command(user["id"], command_id)
+        existing = await _async_db(db.get_device_command, user["id"], command_id)
         existing_st = (existing or {}).get("status")
         if existing_st in ("failed", "not_installed", "sent_not_verified", "needs_tap", "succeeded"):
             st = existing_st
@@ -2249,8 +2315,9 @@ async def ack_device_command_endpoint(command_id: str, payload: DeviceCommandAck
             st = "succeeded"
     res_data = payload.result or ({"details": payload.details} if payload.details else None)
     err_data = payload.error
-    updated = relay_manager.update_command_status(user["id"], command_id, st, result=res_data, error=err_data)
-    db.log_audit(
+    updated = await _async_db(relay_manager.update_command_status, user["id"], command_id, st, result=res_data, error=err_data)
+    await _async_db(
+        db.log_audit,
         user["id"],
         "DEVICE_COMMAND_ACK",
         json.dumps({"command_id": command_id, "status": st, "result": "acknowledged"})
@@ -2288,12 +2355,7 @@ async def device_websocket_endpoint(websocket: WebSocket):
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
 
-        if token.startswith("snb_cmd_"):
-            user = db.get_user_by_command_token(token)
-        elif token.startswith("snb_dev_"):
-            user = db.get_user_by_device_token(token)
-        else:
-            user = db.get_user_by_session(token)
+        user = await _resolve_cached_token_user(token, allow_dev=True, allow_cmd=True)
 
         if not user:
             await websocket.send_text(json.dumps({"type": "error", "message": "Invalid session or command token."}))
@@ -2303,13 +2365,21 @@ async def device_websocket_endpoint(websocket: WebSocket):
         user_id = user["id"]
         device_id = q_dev_id.strip() if q_dev_id else f"device_{user_id}"
 
-        if db.get_emergency_stopped(user_id):
+        if getattr(db, "is_sqlite", False):
+            is_stopped = db.get_emergency_stopped(user_id)
+            dev = db.get_device_by_id(user_id, device_id)
+        else:
+            is_stopped, dev = await asyncio.gather(
+                _async_db(db.get_emergency_stopped, user_id),
+                _async_db(db.get_device_by_id, user_id, device_id),
+            )
+
+        if is_stopped:
             await websocket.send_text(json.dumps({
                 "type": "emergency_stop",
                 "message": "Emergency STOP active. Remote commands suspended."
             }))
 
-        dev = db.get_device_by_id(user_id, device_id)
         if not dev:
             await websocket.send_text(json.dumps({
                 "type": "error",
@@ -2322,7 +2392,8 @@ async def device_websocket_endpoint(websocket: WebSocket):
             strict_pairing = os.getenv("STRICT_DEVICE_PAIRING", "false").lower() == "true"
             auto_connect = not strict_pairing and os.getenv("AUTO_CONNECT_DEVICES", "true").lower() == "true"
             if auto_connect:
-                dev = db.create_or_register_device(
+                dev = await _async_db(
+                    db.create_or_register_device,
                     user_id=user_id,
                     device_id=device_id,
                     name=dev["name"],
@@ -2337,15 +2408,17 @@ async def device_websocket_endpoint(websocket: WebSocket):
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
 
-        relay_manager.register_websocket(user_id, device_id, websocket)
+        await _async_db(relay_manager.register_websocket, user_id, device_id, websocket)
         q_ver = websocket.query_params.get("version") or websocket.headers.get("x-client-version") or websocket.headers.get("X-Client-Version")
-        db.update_device_presence(
-            user_id=user_id,
-            device_id=device_id,
-            client_version=str(q_ver).strip() if (q_ver and str(q_ver).strip()) else None,
-            websocket_connected=True,
-            last_ping=True
-        )
+        if q_ver and str(q_ver).strip() and str(q_ver).strip() != dev.get("client_version"):
+            await _async_db(
+                db.update_device_presence,
+                user_id=user_id,
+                device_id=device_id,
+                client_version=str(q_ver).strip(),
+                websocket_connected=True,
+                last_ping=True,
+            )
         await websocket.send_text(json.dumps({
             "type": "ready",
             "device_id": device_id,
@@ -2353,7 +2426,7 @@ async def device_websocket_endpoint(websocket: WebSocket):
         }))
 
         # Drain and deliver unexpired offline commands
-        pending_cmds = relay_manager.get_pending_offline_commands(user_id, device_id)
+        pending_cmds = await _async_db(relay_manager.get_pending_offline_commands, user_id, device_id)
         for pcmd in pending_cmds:
             await websocket.send_text(json.dumps(pcmd))
 
@@ -2366,7 +2439,7 @@ async def device_websocket_endpoint(websocket: WebSocket):
 
             msg_type = msg.get("type")
             if msg_type == "ping":
-                db.update_device_presence(user_id, device_id, last_ping=True, websocket_connected=True)
+                await _async_db(relay_manager.mark_device_active, user_id, device_id, websocket_connected=True)
                 await websocket.send_text(json.dumps({"type": "pong", "time": time.time()}))
             elif msg_type == "send_command":
                 cmd_data = msg.get("command") or {}
@@ -2382,33 +2455,25 @@ async def device_websocket_endpoint(websocket: WebSocket):
                 res_data = msg.get("result")
                 err_data = msg.get("error")
                 client_ts = msg.get("timestamp") or msg.get("time")
-                relay_manager.update_command_status(user_id, cid, st, result=res_data, error=err_data, client_timestamp=client_ts)
+                await _async_db(
+                    relay_manager.update_command_status,
+                    user_id, cid, st, result=res_data, error=err_data, client_timestamp=client_ts
+                )
             elif msg_type == "device_status":
                 platform = msg.get("platform", "unknown")
                 version = msg.get("version") or msg.get("client_version") or get_app_version()
                 tools = msg.get("supported_tools")
                 installed_apps = msg.get("installed_apps")
-                relay_manager.record_device_capabilities(
-                    user_id, device_id, platform, version, tools, installed_apps=installed_apps
-                )
-                relay_manager.store_device_telemetry(user_id, device_id, {
-                    "battery": msg.get("battery"),
-                    "is_charging": msg.get("is_charging", False),
-                    "platform": platform,
-                    "version": version,
-                    "supported_tools": tools,
-                    "installed_apps": installed_apps,
-                    "updated_at": time.time()
-                })
-                db.update_device_presence(
-                    user_id=user_id,
-                    device_id=device_id,
-                    client_version=str(version).strip() if version else None,
-                    battery=msg.get("battery"),
-                    is_charging=msg.get("is_charging", False),
+                await _async_db(
+                    relay_manager.sync_device_status,
+                    user_id,
+                    device_id,
+                    platform=platform,
+                    app_version=version,
                     supported_tools=tools,
                     installed_apps=installed_apps,
-                    platform=platform,
+                    battery=msg.get("battery"),
+                    is_charging=msg.get("is_charging", False),
                 )
             elif msg_type == "sync_notifications":
                 notifs = msg.get("notifications") or []
@@ -2417,14 +2482,14 @@ async def device_websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect as e:
         logger.info(f"WebSocket closed for user={user_id} dev={device_id} code={e.code} reason={e.reason or 'None'}")
         if user_id and device_id:
-            db.update_device_presence(user_id, device_id, websocket_connected=False, last_error=f"WS closed code={e.code} reason={e.reason or 'None'}")
+            await _async_db(db.update_device_presence, user_id, device_id, websocket_connected=False, last_error=f"WS closed code={e.code} reason={e.reason or 'None'}")
     except Exception as ex:
         logger.warning(f"WebSocket error for user={user_id} dev={device_id}: {ex}")
         if user_id and device_id:
-            db.update_device_presence(user_id, device_id, websocket_connected=False, last_error=f"WS error: {ex}")
+            await _async_db(db.update_device_presence, user_id, device_id, websocket_connected=False, last_error=f"WS error: {ex}")
     finally:
         if user_id and device_id:
-            relay_manager.unregister_websocket(user_id, device_id, websocket)
+            await _async_db(relay_manager.unregister_websocket, user_id, device_id, websocket)
 
 
 @app.post("/api/devices/command-status")
@@ -2440,7 +2505,8 @@ async def update_device_command_status_endpoint(payload: dict, user: dict = Depe
     res_data = payload.get("result")
     err_data = payload.get("error")
     client_ts = payload.get("client_timestamp") or payload.get("timestamp") or payload.get("time")
-    updated = relay_manager.update_command_status(
+    updated = await _async_db(
+        relay_manager.update_command_status,
         user["id"], cid, st, result=res_data, error=err_data, client_timestamp=client_ts
     )
     return {"success": True, "lifecycle": updated}
@@ -2698,48 +2764,28 @@ async def device_heartbeat_endpoint(request: Request, user: dict = Depends(get_d
     current_ver = get_app_version()
     if device_id:
         clean_id = device_id.strip()
-        relay_manager.mark_device_active(user["id"], clean_id)
-        db.update_device_presence(
-            user_id=user["id"],
-            device_id=clean_id,
-            last_ping=True,
-            battery=data.get("battery"),
-            is_charging=data.get("is_charging", False),
-            client_version=data.get("version") or current_ver,
+        await _async_db(
+            relay_manager.sync_device_status,
+            user["id"],
+            clean_id,
+            platform=data.get("platform", "android"),
+            app_version=data.get("version") or current_ver,
             supported_tools=data.get("supported_tools"),
             installed_apps=data.get("installed_apps"),
+            battery=data.get("battery"),
+            is_charging=data.get("is_charging", False),
         )
-        if "battery" in data or "platform" in data or "android_version" in data:
-            relay_manager.store_device_telemetry(user["id"], clean_id, {
-                "battery": data.get("battery"),
-                "is_charging": data.get("is_charging", False),
-                "platform": data.get("platform", "android"),
-                "version": data.get("version") or current_ver,
-                "installed_apps": data.get("installed_apps"),
-                "android_version": data.get("android_version"),
-                "sdk_int": data.get("sdk_int"),
-                "phone_model": data.get("phone_model"),
-                "updated_at": time.time()
-            })
-        if data.get("installed_apps") or data.get("supported_tools"):
-            relay_manager.record_device_capabilities(
-                user["id"],
-                clean_id,
-                data.get("platform", "android"),
-                data.get("version") or current_ver,
-                data.get("supported_tools"),
-                installed_apps=data.get("installed_apps")
-            )
 
     pending_commands = []
     if device_id:
-        pending_commands = relay_manager.get_pending_offline_commands(user["id"], clean_id)
+        pending_commands = await _async_db(relay_manager.get_pending_offline_commands, user["id"], clean_id)
 
+    is_stopped = await _async_db(db.get_emergency_stopped, user["id"])
     return {
         "status": "ok",
         "timestamp": time.time(),
         "device_id": device_id,
-        "emergency_stopped": db.get_emergency_stopped(user["id"]),
+        "emergency_stopped": is_stopped,
         "last_seen": time.time(),
         "commands": pending_commands
     }
@@ -2809,10 +2855,11 @@ async def revoke_device_command_token_endpoint(request: Request, user: dict = De
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer snb_cmd_"):
         token = auth_header.replace("Bearer ", "").strip()
+    _invalidate_session_cache(user_id=user["id"])
     if token:
-        db.revoke_device_command_token(token)
+        await _async_db(db.revoke_device_command_token, token)
     elif user.get("device_id"):
-        db.revoke_device_command_tokens(user["id"], device_id=user["device_id"])
+        await _async_db(db.revoke_device_command_tokens, user["id"], device_id=user["device_id"])
     return {"success": True, "message": "Command token revoked successfully"}
 
 

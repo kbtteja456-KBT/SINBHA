@@ -539,8 +539,8 @@ class SinbhaCompanionService : Service() {
                     prefs.lastError = e.message
                 }
 
-                // If WebSocket is active, poll less aggressively (every 4s); if disconnected, poll every 1.2s
-                val pollDelay = if (prefs.wsConnected) 4000L else 1200L
+                // If WebSocket is active, poll every 10s as safety sweep; if disconnected, poll every 1.5s
+                val pollDelay = if (prefs.wsConnected) 10000L else 1500L
                 delay(pollDelay)
             }
         }
@@ -562,11 +562,15 @@ class SinbhaCompanionService : Service() {
         while (System.currentTimeMillis() - startTime < 2000L) {
             val (lastPkg, lastTime) = SinbhaAccessibilityService.getLastWindowStateChange()
             if (lastTime >= launchTime && lastPkg.isNotBlank()) {
-                if (targetPackage == null || lastPkg.equals(targetPackage, ignoreCase = true) || lastPkg.contains(targetPackage, ignoreCase = true)) {
+                if (targetPackage == null ||
+                    lastPkg.equals(targetPackage, ignoreCase = true) ||
+                    lastPkg.contains(targetPackage, ignoreCase = true) ||
+                    (targetPackage == "settings" && !lastPkg.equals(applicationContext.packageName, ignoreCase = true) && !lastPkg.contains("launcher", ignoreCase = true))
+                ) {
                     return true
                 }
             }
-            delay(120L)
+            delay(100L)
         }
         return false
     }
@@ -693,8 +697,8 @@ class SinbhaCompanionService : Service() {
                             put("verified", verified)
                             put("status", finalOutcome)
                         }
-                        apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)
                         sendWsStatus(cmdId, finalOutcome, result = resObj)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj) }
                     } else if (launchResult.needsTap) {
                         finalOutcome = "needs_tap"
                         val resObj = JSONObject().apply {
@@ -703,13 +707,13 @@ class SinbhaCompanionService : Service() {
                             put("route", "needs_tap")
                             put("status", "needs_tap")
                         }
-                        apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")
                         sendWsStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap") }
                     } else {
                         finalOutcome = "failed"
                         val err = launchResult.error ?: "Failed to open URL"
-                        apiClient.reportCommandStatus(cmdId, "failed", error = err)
                         sendWsStatus(cmdId, "failed", error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = err) }
                     }
                 }
                 "open_settings" -> {
@@ -728,8 +732,8 @@ class SinbhaCompanionService : Service() {
                             put("verified", verified)
                             put("status", finalOutcome)
                         }
-                        apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)
                         sendWsStatus(cmdId, finalOutcome, result = resObj)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj) }
                     } else if (launchResult.needsTap) {
                         finalOutcome = "needs_tap"
                         val resObj = JSONObject().apply {
@@ -739,13 +743,13 @@ class SinbhaCompanionService : Service() {
                             put("route", "needs_tap")
                             put("status", "needs_tap")
                         }
-                        apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")
                         sendWsStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap") }
                     } else {
                         finalOutcome = "failed"
                         val err = launchResult.error ?: "Failed to open Settings page: $pageStr"
-                        apiClient.reportCommandStatus(cmdId, "failed", error = err)
                         sendWsStatus(cmdId, "failed", error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = err) }
                     }
                 }
                 "ring_phone" -> {
@@ -754,13 +758,13 @@ class SinbhaCompanionService : Service() {
                     if (ok) {
                         finalOutcome = "succeeded"
                         val resObj = JSONObject().put("status", "ringing")
-                        apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
                         sendWsStatus(cmdId, "succeeded", result = resObj)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj) }
                     } else {
                         finalOutcome = "failed"
                         val err = "Failed to start phone ring"
-                        apiClient.reportCommandStatus(cmdId, "failed", error = err)
                         sendWsStatus(cmdId, "failed", error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = err) }
                     }
                 }
                 "send_note" -> {
@@ -771,8 +775,8 @@ class SinbhaCompanionService : Service() {
                     )
                     finalOutcome = "succeeded"
                     val resObj = JSONObject().put("delivered", true)
-                    apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
                     sendWsStatus(cmdId, "succeeded", result = resObj)
+                    serviceScope.launch { apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj) }
                 }
                 "emergency_stop" -> {
                     handlerRan = "android:emergency_stop"
@@ -780,8 +784,8 @@ class SinbhaCompanionService : Service() {
                     try { SinbhaPlugin.stopCurrentAlarmRing(applicationContext) } catch (ignored: Exception) {}
                     finalOutcome = "succeeded"
                     val resObj = JSONObject().put("emergency_stopped", true)
-                    apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
                     sendWsStatus(cmdId, "succeeded", result = resObj)
+                    serviceScope.launch { apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj) }
                 }
                 "get_device_status" -> {
                     handlerRan = "android:get_device_status"
@@ -802,8 +806,8 @@ class SinbhaCompanionService : Service() {
                         put("emergency_stopped", prefs.isEmergencyStopped)
                     }
                     finalOutcome = "succeeded"
-                    apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
                     sendWsStatus(cmdId, "succeeded", result = resObj)
+                    serviceScope.launch { apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj) }
                 }
                 "get_notifications", "get_inbox" -> {
                     handlerRan = "android:SinbhaNotificationListener"
@@ -823,8 +827,8 @@ class SinbhaCompanionService : Service() {
                         put("notifications", arr)
                         put("count", arr.length())
                     }
-                    apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj)
                     sendWsStatus(cmdId, "succeeded", result = resObj)
+                    serviceScope.launch { apiClient.reportCommandStatus(cmdId, "succeeded", result = resObj) }
                 }
                 "accessibility_action", "android_screen_task" -> {
                     handlerRan = "android:SinbhaAccessibilityService"
@@ -839,8 +843,8 @@ class SinbhaCompanionService : Service() {
                             put("guidance", guidance)
                             put("error", guidance)
                         }
-                        apiClient.reportCommandStatus(cmdId, "failed", error = guidance, result = resObj)
                         sendWsStatus(cmdId, "failed", error = guidance, result = resObj)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = guidance, result = resObj) }
                     } else {
                         val act = payload.optString("action", "dump_tree")
                         val target = payload.optString("target")
@@ -883,8 +887,8 @@ class SinbhaCompanionService : Service() {
                 else -> {
                     finalOutcome = "failed"
                     val err = "Unsupported command type: $type"
-                    apiClient.reportCommandStatus(cmdId, "failed", error = err)
                     sendWsStatus(cmdId, "failed", error = err)
+                    serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = err) }
                 }
             }
         } finally {

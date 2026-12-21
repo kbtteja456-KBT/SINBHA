@@ -90,6 +90,7 @@ class TestScreenIntelligenceAndCodingAssistant:
     async def test_fast_local_command_scroll_and_cross_device_routing(self):
         uid, _ = _setup_verified_user_and_devices()
         mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
         mock_relay.is_device_connected.return_value = True
 
         # Before dump -> Scroll down -> After dump (changed text -> verified!)
@@ -142,6 +143,7 @@ class TestScreenIntelligenceAndCodingAssistant:
         uid, _ = _setup_verified_user_and_devices()
         invalidate_screen_cache(uid)
         mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
         mock_relay.is_device_connected.return_value = True
         mock_relay.relay_command = AsyncMock(return_value={"success": True})
 
@@ -229,6 +231,7 @@ class TestScreenIntelligenceAndCodingAssistant:
         uid, _ = _setup_verified_user_and_devices()
         invalidate_screen_cache(uid)
         mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
         mock_relay.is_device_connected.return_value = True
         mock_relay.relay_command = AsyncMock(return_value={"success": True})
 
@@ -329,6 +332,7 @@ class TestScreenIntelligenceAndCodingAssistant:
         uid, _ = _setup_verified_user_and_devices()
         invalidate_screen_cache(uid)
         mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
         mock_relay.is_device_connected.return_value = True
         mock_relay.relay_command = AsyncMock(return_value={"success": True})
 
@@ -432,3 +436,79 @@ class TestScreenIntelligenceAndCodingAssistant:
         coding_tools = {t["function"]["name"] for t in _select_relevant_tools(all_names, default_registry, "explain this leetcode problem", [], [])}
         assert {"inspect_screen", "coding_assistant", "screen_interact"}.issubset(coding_tools)
         active_screen_sessions.clear()
+
+    @pytest.mark.asyncio
+    async def test_fast_local_app_and_settings_without_llm_and_defers_complex(self):
+        uid, _ = _setup_verified_user_and_devices()
+        mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"success": True, "package": "com.whatsapp"}}
+        )
+
+        # Standalone app/settings launches execute via fast deterministic route
+        r_set = await try_fast_local_command(uid, "Open settings on my phone", mock_relay, db_module=db, source_device="phone")
+        assert r_set is not None and r_set["fast_path"] is True
+        assert r_set["action_receipt"]["route"] == "fast_local_settings"
+
+        r_wa = await try_fast_local_command(uid, "Open whatsapp on my phone", mock_relay, db_module=db, source_device="phone")
+        assert r_wa is not None and r_wa["fast_path"] is True
+        assert r_wa["action_receipt"]["route"] == "fast_local_app"
+
+        # Context-dependent or multi-step commands MUST defer to AI (return None)
+        assert await try_fast_local_command(uid, "Open my coding problem", mock_relay, db_module=db, source_device="phone") is None
+        assert await try_fast_local_command(uid, "Open the second result", mock_relay, db_module=db, source_device="phone") is None
+        assert await try_fast_local_command(uid, "Open google and search python", mock_relay, db_module=db, source_device="phone") is None
+
+    @pytest.mark.asyncio
+    async def test_async_db_non_blocking_and_presence_throttling(self):
+        import asyncio
+        from app.device_relay import CommandRelayManager
+        from app.main import _async_db
+
+        # 1. Non-SQLite slow synchronous call must NOT block concurrent asyncio tasks
+        def slow_sync_db_read(val):
+            time.sleep(0.15)
+            return val + 1
+
+        with patch.object(db, "is_sqlite", False):
+            t0 = time.perf_counter()
+            tick_times = []
+
+            async def fast_ticker():
+                for _ in range(3):
+                    await asyncio.sleep(0.01)
+                    tick_times.append(time.perf_counter() - t0)
+
+            res_val, _ = await asyncio.gather(_async_db(slow_sync_db_read, 41), fast_ticker())
+            assert res_val == 42
+            # Ticker completed well before slow sync read finished (~0.15s), proving loop wasn't frozen
+            assert tick_times[-1] < 0.12
+
+        # 2. mark_device_active throttles non-SQLite DB writes to once/25s & keeps memory presence live
+        rm = CommandRelayManager()
+        with patch.object(db, "is_sqlite", False), patch("app.device_relay.db.update_device_presence") as mock_upd:
+            rm.mark_device_active(999, "dev_throttle")
+            rm.mark_device_active(999, "dev_throttle")
+            rm.mark_device_active(999, "dev_throttle")
+            assert mock_upd.call_count == 1
+            assert rm.is_device_connected(999, "dev_throttle") is True
+
+        # 3. sent_not_verified wakes wait_for_command_completion immediately (no 12s stall)
+        rm._command_terminal_cache["cmd_snv_1"] = {"command_id": "cmd_snv_1", "status": "sent_not_verified"}
+        t_snv = time.perf_counter()
+        snv_res = await rm.wait_for_command_completion(999, "cmd_snv_1", timeout=5.0)
+        assert snv_res["status"] == "sent_not_verified"
+        assert (time.perf_counter() - t_snv) < 0.2
+
+    def test_ws_first_ack_and_desktop_poll_throttling_contracts(self):
+        kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
+        # open_settings must emit WS status immediately before firing HTTP report
+        settings_block = kt.split('"open_settings" ->', 1)[1].split('"ring_phone" ->', 1)[0]
+        assert settings_block.index("sendWsStatus(") < settings_block.index("apiClient.reportCommandStatus(")
+
+        main_js = Path("electron/main.js").read_text(encoding="utf-8")
+        assert "lastDesktopPendingPollTime" in main_js
+        assert "const minPollInterval = wsOpen ? 12000 : 1200;" in main_js

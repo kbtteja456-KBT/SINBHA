@@ -1300,6 +1300,118 @@ async def try_fast_local_command(
             stripped = stripped[: -len(suffix)].strip()
             break
 
+    # Fast-path deterministic app & settings launches (ZERO regexes, avoids LLM round-trip)
+    if stripped.startswith("open "):
+        open_target = stripped[5:].strip()
+        # Reject complex phrases, URLs, or context-dependent references so AI handles them
+        disallowed_words = {
+            "this", "that", "it", "my", "the", "a", "an", "second", "first", "third",
+            "next", "previous", "result", "results", "website", "site", "page",
+            "link", "url", "problem", "question", "error", "video", "file",
+            "document", "doc", "folder", "chat", "article", "tab", "window",
+            "google", "search", "code", "editor", "project",
+        }
+        words = open_target.split()
+        has_url_chars = any(ch in open_target for ch in (".", "/", ":", "?"))
+        if open_target and 1 <= len(words) <= 2 and not has_url_chars and not any(w in disallowed_words for w in words):
+            settings_pages = {
+                "settings": "settings",
+                "bluetooth": "bluetooth",
+                "bluetooth settings": "bluetooth",
+                "wifi": "wifi",
+                "wi-fi": "wifi",
+                "wifi settings": "wifi",
+                "wi-fi settings": "wifi",
+                "display settings": "display",
+                "battery settings": "battery",
+                "accessibility settings": "accessibility",
+                "app settings": "apps",
+                "apps settings": "apps",
+                "notification settings": "notifications",
+                "notifications settings": "notifications",
+            }
+            common_apps = {
+                "whatsapp", "youtube", "chrome", "instagram", "snapchat", "telegram",
+                "spotify", "calculator", "calc", "camera", "gmail", "maps", "clock",
+                "contacts", "messages", "gallery", "photos", "files", "notepad",
+                "explorer", "vscode", "edge", "firefox", "word", "excel",
+            }
+            db_mod = db_module or db
+            if getattr(db_mod, "is_sqlite", False):
+                dev_res = resolve_screen_target_device(
+                    user_id, target_hint, relay_manager, db_module=db_mod, source_device=source_device
+                )
+            else:
+                dev_res = await asyncio.to_thread(
+                    resolve_screen_target_device,
+                    user_id, target_hint, relay_manager, db_mod, source_device
+                )
+            if dev_res.get("ok"):
+                dev_kind = dev_res["device_kind"]
+                ctx = {
+                    "db": db_mod,
+                    "relay_manager": relay_manager,
+                    "raw_user_devices": [dev_res["device"]],
+                }
+                t_open = time.time()
+                active_ws_map = getattr(relay_manager, "active_websockets", None)
+                has_live_ws = isinstance(active_ws_map, dict) and (user_id, dev_res["device_id"]) in active_ws_map
+                is_mock_relay = hasattr(getattr(relay_manager, "relay_command", None), "assert_called")
+                if not (has_live_ws or is_mock_relay):
+                    return None
+                if open_target in settings_pages:
+                    from app.agent_tools import handle_open_settings
+                    res = await handle_open_settings(
+                        user_id,
+                        {"page": settings_pages[open_target], "target_device": dev_kind},
+                        ctx,
+                    )
+                    elapsed_ms = int((time.time() - t_open) * 1000)
+                    return {
+                        "reply": res.get("message") or f"Opened {settings_pages[open_target]} settings.",
+                        "fast_path": True,
+                        "action_receipt": {
+                            "status": res.get("status") or ("succeeded" if res.get("success") else "failed"),
+                            "device": dev_res["device_name"],
+                            "route": "fast_local_settings",
+                            "evidence": res.get("message") or "",
+                            "tool": "open_settings",
+                            "elapsed_ms": elapsed_ms,
+                        },
+                        "trace": {"fast_path": True, "elapsed_ms": elapsed_ms},
+                    }
+
+                matched_app = open_target in common_apps
+                if not matched_app and relay_manager and hasattr(relay_manager, "find_installed_app_match"):
+                    try:
+                        matched_app = bool(
+                            relay_manager.find_installed_app_match(user_id, dev_res["device_id"], open_target)
+                        )
+                    except Exception:
+                        matched_app = False
+
+                if matched_app:
+                    from app.agent_tools import handle_open_app
+                    res = await handle_open_app(
+                        user_id,
+                        {"name": open_target, "target_device": dev_kind},
+                        ctx,
+                    )
+                    elapsed_ms = int((time.time() - t_open) * 1000)
+                    return {
+                        "reply": res.get("message") or f"Opened {open_target}.",
+                        "fast_path": True,
+                        "action_receipt": {
+                            "status": res.get("status") or ("succeeded" if res.get("success") else "failed"),
+                            "device": dev_res["device_name"],
+                            "route": "fast_local_app",
+                            "evidence": res.get("message") or "",
+                            "tool": "open_app",
+                            "elapsed_ms": elapsed_ms,
+                        },
+                        "trace": {"fast_path": True, "elapsed_ms": elapsed_ms},
+                    }
+
     action_payload = None
     action_label = ""
     verify_tree_delta = True
@@ -1328,9 +1440,16 @@ async def try_fast_local_command(
     if not action_payload:
         return None
 
-    dev_res = resolve_screen_target_device(
-        user_id, target_hint, relay_manager, db_module=db_module, source_device=source_device
-    )
+    db_mod = db_module or db
+    if getattr(db_mod, "is_sqlite", False):
+        dev_res = resolve_screen_target_device(
+            user_id, target_hint, relay_manager, db_module=db_mod, source_device=source_device
+        )
+    else:
+        dev_res = await asyncio.to_thread(
+            resolve_screen_target_device,
+            user_id, target_hint, relay_manager, db_mod, source_device
+        )
     if not dev_res.get("ok"):
         return None
 

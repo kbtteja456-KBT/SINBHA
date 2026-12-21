@@ -437,12 +437,37 @@ async function ensureDesktopRegistered(cookieHeader) {
   } catch (_) {}
 }
 
+let lastDesktopHeartbeatTime = 0;
+let lastDesktopPendingPollTime = 0;
+let lastSentAppsSignature = '';
+let lastSentAppsTime = 0;
+
 async function sendDesktopHeartbeat(cookieHeader) {
   try {
     await ensureDesktopRegistered(cookieHeader);
     const devId = getOrCreateDesktopDeviceId();
-    const installed = getInstalledApps();
     const battery = await safeGetDesktopBattery();
+    const bodyObj = {
+      device_id: devId,
+      platform: 'windows',
+      version: app.getVersion(),
+      client_version: app.getVersion(),
+      battery: battery ? battery.percentage : 100,
+      is_charging: battery ? battery.isPlugged : true,
+      supported_tools: [
+        'open_app', 'open_url', 'open_settings', 'find_installed_app',
+        'type_text', 'press_keys', 'desktop_screen_action', 'screen_task',
+        'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status'
+      ]
+    };
+    const now = Date.now();
+    const installed = getInstalledApps();
+    const appsSig = `${installed.length}:${installed[0]?.name || ''}:${installed[installed.length - 1]?.name || ''}`;
+    if (appsSig !== lastSentAppsSignature || (now - lastSentAppsTime) > 1800000) {
+      bodyObj.installed_apps = installed;
+      lastSentAppsSignature = appsSig;
+      lastSentAppsTime = now;
+    }
     await fetch(`${config.BACKEND_URL}/api/devices/heartbeat`, {
       method: 'POST',
       headers: {
@@ -451,20 +476,7 @@ async function sendDesktopHeartbeat(cookieHeader) {
         'X-Requested-With': 'XMLHttpRequest',
         'X-Client-Version': app.getVersion()
       },
-      body: JSON.stringify({
-        device_id: devId,
-        platform: 'windows',
-        version: app.getVersion(),
-        client_version: app.getVersion(),
-        battery: battery ? battery.percentage : 100,
-        is_charging: battery ? battery.isPlugged : true,
-        installed_apps: installed,
-        supported_tools: [
-          'open_app', 'open_url', 'open_settings', 'find_installed_app',
-          'type_text', 'press_keys', 'desktop_screen_action', 'screen_task',
-          'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status'
-        ]
-      })
+      body: JSON.stringify(bodyObj)
     }).catch(() => {});
   } catch (e) {}
 }
@@ -717,12 +729,20 @@ async function checkPendingDesktopCommandsLoop() {
 
     await ensureDesktopRegistered(cookieHeader);
 
-    // Periodically report heartbeat and presence with installed apps
+    // Periodically report heartbeat and presence (every 60s)
     const now = Date.now();
-    if (now - lastDesktopHeartbeatTime > 45000) {
+    if (now - lastDesktopHeartbeatTime > 60000) {
       lastDesktopHeartbeatTime = now;
       sendDesktopHeartbeat(cookieHeader);
     }
+
+    // When WebSocket is connected, only run safety HTTP /pending sweep every 12s (instead of 1s flood)
+    const wsOpen = Boolean(desktopWs && desktopWs.readyState === 1);
+    const minPollInterval = wsOpen ? 12000 : 1200;
+    if (now - lastDesktopPendingPollTime < minPollInterval) {
+      return;
+    }
+    lastDesktopPendingPollTime = now;
 
     // Get stable unified device ID (Step C2.9 Item 2)
     const devId = getOrCreateDesktopDeviceId();

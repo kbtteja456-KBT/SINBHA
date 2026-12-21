@@ -1018,7 +1018,11 @@ async def handle_find_installed_app(user_id: int, args: dict, ctx: dict) -> dict
     db = ctx.get("db")
     relay = ctx.get("relay_manager")
 
-    devs = db.get_user_devices(user_id) if db else []
+    devs = ctx.get("raw_user_devices") if ctx.get("raw_user_devices") is not None else (
+        db.get_user_devices(user_id) if (db and getattr(db, "is_sqlite", False)) else (
+            await asyncio.to_thread(db.get_user_devices, user_id) if db else []
+        )
+    )
     trusted = [d for d in devs if d.get("status") == "trusted"]
     target_res = _resolve_target_device(trusted, target_hint, relay, user_id)
 
@@ -1085,7 +1089,11 @@ async def handle_get_device_status(user_id: int, args: dict, ctx: dict) -> dict:
     db = ctx.get("db")
     relay = ctx.get("relay_manager")
 
-    devs = db.get_user_devices(user_id) if db else []
+    devs = ctx.get("raw_user_devices") if ctx.get("raw_user_devices") is not None else (
+        db.get_user_devices(user_id) if (db and getattr(db, "is_sqlite", False)) else (
+            await asyncio.to_thread(db.get_user_devices, user_id) if db else []
+        )
+    )
     trusted = [d for d in devs if d.get("status") == "trusted"]
     target_res = _resolve_target_device(trusted, target_hint, relay, user_id)
 
@@ -1174,7 +1182,11 @@ async def handle_open_settings(user_id: int, args: dict, ctx: dict) -> dict:
     db = ctx.get("db")
     relay = ctx.get("relay_manager")
 
-    devs = db.get_user_devices(user_id) if db else []
+    devs = ctx.get("raw_user_devices") if ctx.get("raw_user_devices") is not None else (
+        db.get_user_devices(user_id) if (db and getattr(db, "is_sqlite", False)) else (
+            await asyncio.to_thread(db.get_user_devices, user_id) if db else []
+        )
+    )
     trusted = [d for d in devs if d.get("status") == "trusted"]
     target_res = _resolve_target_device(trusted, target_hint or "", relay, user_id)
     if target_res["status"] != "ok":
@@ -1235,6 +1247,15 @@ async def handle_open_settings(user_id: int, args: dict, ctx: dict) -> dict:
                     "page": page,
                     "target_device": target_dev.get("name"),
                     "message": f"Opened {page} settings on {target_dev.get('name')}."
+                }
+            elif status == "sent_not_verified":
+                return {
+                    "success": False,
+                    "status": "sent_not_verified",
+                    "page": page,
+                    "target_device": target_dev.get("name"),
+                    "error": "sent_not_verified",
+                    "message": f"Sent open {page} settings to {target_dev.get('name')}, but screen change could not be verified automatically (check your screen or ensure Accessibility is active)."
                 }
             err = completion.get("error") or "Settings launch did not report confirmation."
             return {
@@ -1539,7 +1560,11 @@ async def handle_type_text(user_id: int, args: dict, ctx: dict) -> dict:
     db = ctx["db"]
     relay = ctx["relay_manager"]
 
-    devs = db.get_user_devices(user_id) if db else []
+    devs = ctx.get("raw_user_devices") if ctx.get("raw_user_devices") is not None else (
+        db.get_user_devices(user_id) if (db and getattr(db, "is_sqlite", False)) else (
+            await asyncio.to_thread(db.get_user_devices, user_id) if db else []
+        )
+    )
     trusted = [d for d in devs if d.get("status") == "trusted"]
     target_res = _resolve_target_device(trusted, target_hint, relay, user_id)
 
@@ -1657,7 +1682,11 @@ async def handle_press_keys(user_id: int, args: dict, ctx: dict) -> dict:
     db = ctx["db"]
     relay = ctx["relay_manager"]
 
-    devs = db.get_user_devices(user_id) if db else []
+    devs = ctx.get("raw_user_devices") if ctx.get("raw_user_devices") is not None else (
+        db.get_user_devices(user_id) if (db and getattr(db, "is_sqlite", False)) else (
+            await asyncio.to_thread(db.get_user_devices, user_id) if db else []
+        )
+    )
     trusted = [d for d in devs if d.get("status") == "trusted"]
     target_res = _resolve_target_device(trusted, target_hint, relay, user_id)
 
