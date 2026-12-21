@@ -513,10 +513,11 @@ async def run_windows_ui_relay_loop(
                 prompt_ctx = (
                     f"GOAL: {clean_goal}\n"
                     f"CURRENT WINDOW: {win_title}\n"
+                    + (f"URL: {tree_data.get('url')}\n" if tree_data.get("url") else "")
                     + prev_ctx
                     + (f"PREVIOUS STEPS: {hist_str}\n" if hist_str else "")
                     + (f"INTERACTIVE ELEMENTS:\n{ui_elements}\n\n" if ui_elements else "")
-                    + f"VISIBLE TEXT:\n{visible_text[:950]}"
+                    + f"VISIBLE TEXT:\n{visible_text[:1600]}"
                 )
                 model_reply = await call_android_action_model(prompt_ctx, creds, platform_mode="windows")
                 chosen = parse_action_from_llm(model_reply)

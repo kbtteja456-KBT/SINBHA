@@ -19,6 +19,12 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.41': [
+      '🦜 24/7 Floating Quick Text Bird: persists independently of main activity with reboot/swipe recovery, user toggle, and network-aware reconnect',
+      '💬 Fixed Quick Text Chat Box (Phone & Laptop): stays open indefinitely until you tap ✕; bird smoothly fades to semi-transparent within 5s after closing and restores immediately when reopened',
+      '🎬 Landscape & Video Mode: automatically tucks closer to screen edge during fullscreen/landscape video playback with configurable edge distance',
+      '🧠 General-Purpose Screen Intelligence & Coding Assistant: explains live screens & coding problems (Simple English & Telugu/Tenglish), gives hints, debugs, enters/tests Python code (pre-Submit gate), and runs fast local actions'
+    ],
     '1.4.40': [
       '⚡ Major Speed Optimization: eliminated redundant 2nd AI round-trips on direct actions, added 30s session cache & background message saves on backend',
       '🚀 Faster Android Quick Text & Sync via persistent HTTP/2 OkHttp connection pooling (no repeated TLS handshakes)',

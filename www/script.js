@@ -1234,14 +1234,19 @@ document.addEventListener("DOMContentLoaded", () => {
     scrollToBottom();
 
     try {
+      const sourceDev = (window.Capacitor && typeof window.Capacitor.isNativePlatform === "function" && window.Capacitor.isNativePlatform())
+        ? "phone"
+        : (window.electronAPI ? "laptop" : null);
+      const chatPayload = {
+        message: text,
+        tz_offset_minutes: new Date().getTimezoneOffset(),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
+      };
+      if (sourceDev) chatPayload.source_device = sourceDev;
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: text,
-          tz_offset_minutes: new Date().getTimezoneOffset(),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
-        })
+        body: JSON.stringify(chatPayload)
       });
 
       indicatorGroup.remove();
@@ -2823,6 +2828,25 @@ document.addEventListener("DOMContentLoaded", () => {
                 console.warn("Could not query accessibility status:", e);
               }
             }
+
+            // 24/7 Bird Overlay & Landscape Edge Preferences
+            if (window.Capacitor.Plugins.SinbhaNative.getBirdSettings) {
+              try {
+                const bs = await window.Capacitor.Plugins.SinbhaNative.getBirdSettings();
+                const tBird = document.getElementById("birdOverlayEnabledToggle");
+                const tVid = document.getElementById("birdAutoHideVideoToggle");
+                const sEdge = document.getElementById("birdLandscapeEdgeSlider");
+                const lEdge = document.getElementById("birdLandscapeEdgeVal");
+                if (tBird && typeof bs.enabled === "boolean") tBird.checked = bs.enabled;
+                if (tVid && typeof bs.autoHideVideo === "boolean") tVid.checked = bs.autoHideVideo;
+                if (sEdge && typeof bs.landscapeEdgeOffsetDp === "number") {
+                  sEdge.value = String(bs.landscapeEdgeOffsetDp);
+                  if (lEdge) lEdge.textContent = `${bs.landscapeEdgeOffsetDp} dp`;
+                }
+              } catch (e) {
+                console.warn("Could not read bird settings:", e);
+              }
+            }
           }
         } catch (err) {
           console.warn("Failed checking native permissions:", err);
@@ -3057,6 +3081,40 @@ document.addEventListener("DOMContentLoaded", () => {
           showToast("🔄 Exact alarms scheduled with system!");
         }
       });
+    }
+
+    const birdOverlayEnabledToggle = document.getElementById("birdOverlayEnabledToggle");
+    const birdAutoHideVideoToggle = document.getElementById("birdAutoHideVideoToggle");
+    const birdLandscapeEdgeSlider = document.getElementById("birdLandscapeEdgeSlider");
+    const birdLandscapeEdgeVal = document.getElementById("birdLandscapeEdgeVal");
+
+    const pushNativeBirdSettings = async () => {
+      if (!window.Capacitor?.Plugins?.SinbhaNative?.setBirdSettings) return;
+      try {
+        await window.Capacitor.Plugins.SinbhaNative.setBirdSettings({
+          enabled: birdOverlayEnabledToggle ? birdOverlayEnabledToggle.checked : true,
+          autoHideVideo: birdAutoHideVideoToggle ? birdAutoHideVideoToggle.checked : true,
+          landscapeEdgeOffsetDp: birdLandscapeEdgeSlider ? parseInt(birdLandscapeEdgeSlider.value, 10) : 32
+        });
+      } catch (e) {
+        console.warn("Failed updating bird settings:", e);
+      }
+    };
+
+    if (birdOverlayEnabledToggle) {
+      birdOverlayEnabledToggle.addEventListener("change", async () => {
+        await pushNativeBirdSettings();
+        showToast(birdOverlayEnabledToggle.checked ? "🕊️ Quick Text Bird enabled 24/7" : "🕊️ Quick Text Bird hidden");
+      });
+    }
+    if (birdAutoHideVideoToggle) {
+      birdAutoHideVideoToggle.addEventListener("change", pushNativeBirdSettings);
+    }
+    if (birdLandscapeEdgeSlider) {
+      birdLandscapeEdgeSlider.addEventListener("input", () => {
+        if (birdLandscapeEdgeVal) birdLandscapeEdgeVal.textContent = `${birdLandscapeEdgeSlider.value} dp`;
+      });
+      birdLandscapeEdgeSlider.addEventListener("change", pushNativeBirdSettings);
     }
 
     // Handle deep-link event to open task chat from bird or notification

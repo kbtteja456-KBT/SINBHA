@@ -247,11 +247,19 @@ class SinbhaApiClient(private val context: Context) {
             }
         }
 
-    suspend fun sendChat(message: String, tzOffsetMins: Int, tzName: String): JSONObject? {
+    suspend fun sendChat(
+        message: String,
+        tzOffsetMins: Int,
+        tzName: String,
+        sourceDevice: String = "phone",
+        deviceId: String? = prefs.deviceId
+    ): JSONObject? {
         val body = JSONObject().apply {
             put("message", message)
             put("tz_offset_minutes", tzOffsetMins)
             put("timezone", tzName)
+            put("source_device", sourceDevice)
+            if (!deviceId.isNullOrBlank()) put("device_id", deviceId)
         }
         return postUserSessionJson("/api/chat", body, readTimeoutMs = 45000)
     }

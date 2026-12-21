@@ -16,6 +16,7 @@ const {
   safeDesktopScreenAction,
   safeLockWorkstation,
   safeGetDesktopBattery,
+  checkForegroundFullscreenVideo,
   findInstalledApp,
   getInstalledApps,
   openUrlWithBrowser,
@@ -942,7 +943,7 @@ function setupIpcHandlers() {
     return true;
   });
 
-  // Send a quick chat message directly from the top-right perched bird overlay
+  // Send a quick chat message directly from the left-edge perched bird overlay
   ipcMain.handle('send-quick-chat', async (_event, messageText) => {
     const msg = String(messageText || '').trim();
     if (!msg) return { ok: false, error: 'Empty message' };
@@ -951,6 +952,7 @@ function setupIpcHandlers() {
       return { ok: false, authRequired: true, error: 'Please sign in inside SINBHA first.' };
     }
     try {
+      const devId = getOrCreateDesktopDeviceId();
       const res = await fetch(`${config.BACKEND_URL}/api/chat`, {
         method: 'POST',
         headers: {
@@ -961,7 +963,9 @@ function setupIpcHandlers() {
         body: JSON.stringify({
           message: msg,
           tz_offset_minutes: new Date().getTimezoneOffset(),
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+          source_device: 'laptop',
+          device_id: devId
         })
       });
       if (res.status === 401) {
@@ -974,6 +978,24 @@ function setupIpcHandlers() {
       return { ok: res.ok, data };
     } catch (e) {
       return { ok: false, error: e.message || 'Network error' };
+    }
+  });
+
+  ipcMain.handle('trigger-emergency-stop', async () => {
+    const cookieHeader = await getSessionCookieHeader();
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send('screen-agent-state', { active: false, goal: '' });
+    }
+    if (!cookieHeader) return { ok: false };
+    try {
+      const res = await fetch(`${config.BACKEND_URL}/api/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader, 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({})
+      });
+      return { ok: res.ok };
+    } catch (_) {
+      return { ok: false };
     }
   });
 
@@ -1308,6 +1330,21 @@ if (!gotTheLock) {
     setTimeout(connectDesktopWebSocket, 1200);
     setTimeout(checkPendingDesktopCommandsLoop, 1000);
     setInterval(checkPendingDesktopCommandsLoop, 1000);
+
+    // Fullscreen/video edge-adjustment watcher (low frequency, no focus steal)
+    setInterval(async () => {
+      if (!overlayWindow || overlayWindow.isDestroyed()) return;
+      try {
+        const fsInfo = await checkForegroundFullscreenVideo();
+        if (fsInfo && typeof fsInfo.active === 'boolean') {
+          overlayWindow.webContents.send('video-playback-mode', {
+            active: fsInfo.active,
+            title: fsInfo.title || '',
+            edgeOffsetPx: 62
+          });
+        }
+      } catch (_) {}
+    }, 3000);
 
     // Auto-update & What's New checks
     setupAutoUpdater();

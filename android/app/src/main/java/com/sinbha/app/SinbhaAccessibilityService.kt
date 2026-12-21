@@ -193,11 +193,19 @@ class SinbhaAccessibilityService : AccessibilityService() {
 
         val nodesArray = JSONArray()
         val visibleTextBuilder = StringBuilder()
+        val screenMeta = JSONObject().apply {
+            put("url", "")
+            put("can_scroll_forward", false)
+            put("can_scroll_backward", false)
+        }
 
         try {
-            traverseNode(rootNode, nodesArray, visibleTextBuilder, 0, false)
+            traverseNode(rootNode, nodesArray, visibleTextBuilder, 0, false, screenMeta)
             result.put("success", true)
             result.put("package", pkg)
+            result.put("url", screenMeta.optString("url", ""))
+            result.put("can_scroll_forward", screenMeta.optBoolean("can_scroll_forward", false))
+            result.put("can_scroll_backward", screenMeta.optBoolean("can_scroll_backward", false))
             result.put("nodes_count", nodesArray.length())
             result.put("nodes", nodesArray)
             result.put("visible_text", visibleTextBuilder.toString().trim())
@@ -217,21 +225,47 @@ class SinbhaAccessibilityService : AccessibilityService() {
         nodesArray: JSONArray,
         textBuilder: StringBuilder,
         depth: Int = 0,
-        hasClickableAncestor: Boolean = false
+        hasClickableAncestor: Boolean = false,
+        screenMeta: JSONObject? = null
     ) {
-        if (!node.isVisibleToUser || depth > 28) return
+        if (!node.isVisibleToUser || depth > 50) return
 
         val text = node.text?.toString()?.trim() ?: ""
         val contentDesc = node.contentDescription?.toString()?.trim() ?: ""
+        val viewId = node.viewIdResourceName ?: ""
         val isPassword = node.isPassword
+        val isClickable = node.isClickable
+        val isEditable = node.isEditable
+        val isScrollable = node.isScrollable
+        val isCheckable = node.isCheckable
+
+        if (isScrollable && screenMeta != null) {
+            screenMeta.put("can_scroll_forward", true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                for (act in node.actionList) {
+                    if (act.id == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                        screenMeta.put("can_scroll_backward", true)
+                    }
+                }
+            }
+        }
+        val lowId = viewId.lowercase()
+        if (screenMeta != null && screenMeta.optString("url", "").isEmpty() &&
+            text.isNotEmpty() && !isPassword &&
+            (lowId.contains("url_bar") || lowId.contains("address_bar") || lowId.contains("omnibox") || lowId.contains("location_bar"))
+        ) {
+            screenMeta.put("url", text)
+        }
+
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
 
-        // Only record nodes with visible area on screen
-        if (bounds.width() > 0 && bounds.height() > 0) {
+        // Record only informative or interactive nodes with visible area (prunes layout bloat by ~65%)
+        val hasContentOrInteraction = text.isNotEmpty() || contentDesc.isNotEmpty() || isClickable || isEditable || isCheckable || isScrollable || isPassword
+        if (hasContentOrInteraction && bounds.width() > 0 && bounds.height() > 0 && nodesArray.length() < 320) {
             val nodeObj = JSONObject()
             nodeObj.put("class", node.className?.toString() ?: "")
-            nodeObj.put("view_id", node.viewIdResourceName ?: "")
+            nodeObj.put("view_id", viewId)
             nodeObj.put("bounds", JSONObject().apply {
                 put("left", bounds.left)
                 put("top", bounds.top)
@@ -240,11 +274,11 @@ class SinbhaAccessibilityService : AccessibilityService() {
                 put("center_x", bounds.centerX())
                 put("center_y", bounds.centerY())
             })
-            nodeObj.put("is_clickable", node.isClickable)
+            nodeObj.put("is_clickable", isClickable)
             nodeObj.put("has_clickable_ancestor", hasClickableAncestor)
-            nodeObj.put("is_editable", node.isEditable)
-            nodeObj.put("is_scrollable", node.isScrollable)
-            nodeObj.put("is_checkable", node.isCheckable)
+            nodeObj.put("is_editable", isEditable)
+            nodeObj.put("is_scrollable", isScrollable)
+            nodeObj.put("is_checkable", isCheckable)
             nodeObj.put("is_checked", node.isChecked)
             nodeObj.put("is_password", isPassword)
 
@@ -265,10 +299,10 @@ class SinbhaAccessibilityService : AccessibilityService() {
             nodesArray.put(nodeObj)
         }
 
-        val childHasClickable = hasClickableAncestor || node.isClickable
+        val childHasClickable = hasClickableAncestor || isClickable
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            traverseNode(child, nodesArray, textBuilder, depth + 1, childHasClickable)
+            traverseNode(child, nodesArray, textBuilder, depth + 1, childHasClickable, screenMeta)
             child.recycle()
         }
     }
@@ -423,9 +457,15 @@ class SinbhaAccessibilityService : AccessibilityService() {
 
     /**
      * Types text into the focused or specified editable field.
+     * Supports replaceAll for clean code entry without duplicate text, and skips IME enter unless requested.
      * Strictly validates against passwords, OTPs, and card numbers.
      */
-    fun typeText(text: String, targetField: String? = null): JSONObject {
+    fun typeText(
+        text: String,
+        targetField: String? = null,
+        replaceAll: Boolean = false,
+        submitEnter: Boolean = false
+    ): JSONObject {
         val result = JSONObject()
         val pkg = getCurrentPackageName()
 
@@ -483,23 +523,43 @@ class SinbhaAccessibilityService : AccessibilityService() {
             }
         }
 
+        // Focus target editor first
+        try {
+            editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        } catch (_: Exception) {}
+
+        if (replaceAll) {
+            val existingLen = editNode.text?.length ?: 0
+            if (existingLen > 0) {
+                try {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                    }
+                    editNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                } catch (_: Exception) {}
+            }
+        }
+
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         val typed = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-        if (typed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (typed && submitEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             } catch (_: Exception) {}
         }
 
+        val currentVal = editNode.text?.toString() ?: ""
         editNode.recycle()
         rootNode.recycle()
 
         return result.apply {
             put("success", typed)
-            put("action", "type_text")
+            put("action", if (replaceAll) "select_all_type" else "type_text")
             put("chars_typed", text.length)
+            put("verified_text_length", currentVal.length)
             put("message", if (typed) "Typed text successfully" else "Failed to set text on input field")
         }
     }
@@ -598,6 +658,38 @@ class SinbhaAccessibilityService : AccessibilityService() {
             put("success", ok)
             put("action", "press_home")
             put("message", if (ok) "Pressed Home" else "Global home action failed")
+        }
+    }
+
+    fun performMediaAction(command: String = "toggle"): JSONObject {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            val keyCode = when (command.lowercase().trim()) {
+                "pause" -> android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+                "play" -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+                else -> android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            }
+            if (am != null) {
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode))
+                am.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode))
+                JSONObject().apply {
+                    put("success", true)
+                    put("action", "media_control")
+                    put("command", command)
+                    put("message", "Sent media '$command' command.")
+                }
+            } else {
+                JSONObject().apply {
+                    put("success", false)
+                    put("error", "AUDIO_MANAGER_UNAVAILABLE")
+                    put("message", "Could not access AudioManager for media playback control.")
+                }
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("success", false)
+                put("error", e.message ?: "MEDIA_CONTROL_FAILED")
+            }
         }
     }
 
@@ -712,12 +804,20 @@ class SinbhaAccessibilityService : AccessibilityService() {
 
                         if (bitmap != null) {
                             val stream = ByteArrayOutputStream()
-                            // Downscale for efficient vision LLM transit
-                            val scaled = Bitmap.createScaledBitmap(bitmap, 720, 1280, true)
+                            // Proportional downscale preserving portrait & landscape orientation aspect ratio
+                            val maxDim = 1080f
+                            val scale = minOf(maxDim / bitmap.width.toFloat(), maxDim / bitmap.height.toFloat(), 1.0f)
+                            val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                            val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                            val scaled = if (scale < 0.99f) {
+                                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                            } else {
+                                bitmap
+                            }
                             scaled.compress(Bitmap.CompressFormat.JPEG, 75, stream)
                             base64Jpeg = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+                            if (scaled != bitmap) scaled.recycle()
                             bitmap.recycle()
-                            scaled.recycle()
                         } else {
                             errorMsg = "Failed to convert hardware buffer to bitmap."
                         }

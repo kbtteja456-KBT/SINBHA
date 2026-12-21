@@ -942,4 +942,47 @@ class SinbhaPlugin : Plugin() {
         }
         call.resolve(JSObject().put("traces", arr))
     }
+
+    /**
+     * User-controlled 24/7 Quick Text Bird & landscape/video edge distance preferences.
+     */
+    @PluginMethod
+    fun getBirdSettings(call: PluginCall) {
+        val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(context)
+        } else {
+            true
+        }
+        call.resolve(JSObject().apply {
+            put("enabled", prefs.isBirdOverlayEnabled)
+            put("autoHideVideo", prefs.birdAutoHideVideo)
+            put("normalEdgeOffsetDp", prefs.birdNormalEdgeOffsetDp)
+            put("landscapeEdgeOffsetDp", prefs.birdLandscapeEdgeOffsetDp)
+            put("serviceRunning", OverlayBirdService.isServiceRunning)
+            put("hasOverlayPermission", canOverlay)
+        })
+    }
+
+    @PluginMethod
+    fun setBirdSettings(call: PluginCall) {
+        val enabled = call.getBoolean("enabled")
+        if (enabled != null) {
+            prefs.isBirdOverlayEnabled = enabled
+        }
+        val autoHideVideo = call.getBoolean("autoHideVideo")
+        if (autoHideVideo != null) {
+            prefs.birdAutoHideVideo = autoHideVideo
+        }
+        val normalDp = call.getInt("normalEdgeOffsetDp")
+        if (normalDp != null) {
+            prefs.birdNormalEdgeOffsetDp = normalDp
+        }
+        val landscapeDp = call.getInt("landscapeEdgeOffsetDp")
+        if (landscapeDp != null) {
+            prefs.birdLandscapeEdgeOffsetDp = landscapeDp
+        }
+
+        OverlayBirdService.refreshSettings(context)
+        getBirdSettings(call)
+    }
 }

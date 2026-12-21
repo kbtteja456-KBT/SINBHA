@@ -1758,6 +1758,79 @@ async def handle_press_keys(user_id: int, args: dict, ctx: dict) -> dict:
     }
 
 
+async def handle_inspect_screen(user_id: int, args: dict, ctx: dict) -> dict:
+    """
+    Read-only real-time screen understanding tool (Android & Windows).
+    Reads the active screen (with bounded scrolling if coding problem/article) and answers questions.
+    """
+    from app.screen_intelligence import inspect_and_explain_screen
+    question = sanitize_text_arg(args.get("question", ctx.get("user_message", "What is on my screen?")), 500)
+    target_device = args.get("target_device", "auto")
+    mode = sanitize_text_arg(args.get("mode", "explain"), 40).lower()
+    language_style = sanitize_text_arg(args.get("language_style", "simple_english"), 30).lower()
+    force_refresh = bool(args.get("force_refresh", True))
+
+    return await inspect_and_explain_screen(
+        user_id=user_id,
+        question=question,
+        target_device=target_device,
+        relay_manager=ctx.get("relay_manager"),
+        db_module=ctx.get("db"),
+        source_device=ctx.get("source_device"),
+        force_refresh=force_refresh,
+        mode=mode,
+        language_style=language_style,
+    )
+
+
+async def handle_coding_assistant(user_id: int, args: dict, ctx: dict) -> dict:
+    """
+    Interactive coding assistant on phone or laptop (Explain / Hint / Debug / Solve / Test).
+    Generates clean Python by default (or editor language), enters code into focused editor,
+    runs tests, and ALWAYS pauses before final submission to ask confirmation.
+    """
+    from app.screen_intelligence import run_coding_assistant
+    goal = sanitize_text_arg(args.get("goal", ctx.get("user_message", "Explain this problem")), 600)
+    mode = sanitize_text_arg(args.get("mode", "solve"), 30).lower()
+    language = sanitize_text_arg(args.get("language", "Python"), 30)
+    wants_submit = bool(args.get("wants_submit", False))
+    target_device = args.get("target_device", "auto")
+
+    return await run_coding_assistant(
+        user_id=user_id,
+        goal=goal,
+        mode=mode,
+        language=language,
+        wants_submit=wants_submit,
+        already_confirmed_submit=bool(ctx.get("already_confirmed")),
+        target_device=target_device,
+        relay_manager=ctx.get("relay_manager"),
+        db_module=ctx.get("db"),
+        source_device=ctx.get("source_device"),
+    )
+
+
+async def handle_screen_interact(user_id: int, args: dict, ctx: dict) -> dict:
+    """
+    General-purpose interactive screen execution loop (OBSERVE -> PLAN -> ACT -> VERIFY -> REPLAN).
+    Safely clicks, searches, scrolls, and navigates across apps & websites; pauses for confirmation on send/pay/submit/delete.
+    """
+    from app.screen_intelligence import run_general_screen_task
+    goal = sanitize_text_arg(args.get("goal", ""), 500)
+    if not goal:
+        return {"success": False, "error": "Goal description cannot be empty."}
+    target_device = args.get("target_device", "auto")
+    return await run_general_screen_task(
+        user_id=user_id,
+        goal=goal,
+        target_device=target_device,
+        relay_manager=ctx.get("relay_manager"),
+        db_module=ctx.get("db"),
+        source_device=ctx.get("source_device"),
+        already_confirmed=bool(ctx.get("already_confirmed")),
+    )
+
+
 async def handle_screen_task(user_id: int, args: dict, ctx: dict) -> dict:
     """
     Step C3a: Autonomous Windows Screen Agent.
@@ -1970,6 +2043,42 @@ _SCHEMA_CLEAR_BROWSER_DATA = {
     "additionalProperties": False,
 }
 
+
+_SCHEMA_INSPECT_SCREEN = {
+    "type": "object",
+    "properties": {
+        "question": {"type": "string", "description": "What user wants to understand or ask about the live screen", "minLength": 1, "maxLength": 500},
+        "target_device": {"type": "string", "description": "'phone', 'laptop', or 'auto'", "maxLength": 50, "default": "auto"},
+        "mode": {"type": "string", "description": "what_on_screen, explain, explain_problem, hint, re_explain, or optimal", "enum": ["what_on_screen", "explain", "explain_problem", "hint", "re_explain", "optimal"], "default": "explain"},
+        "language_style": {"type": "string", "description": "simple_english, telugu, or telugu_english", "enum": ["simple_english", "telugu", "telugu_english"], "default": "simple_english"},
+        "force_refresh": {"type": "boolean", "description": "Force live screen refresh", "default": True},
+    },
+    "required": ["question"],
+    "additionalProperties": False,
+}
+
+_SCHEMA_CODING_ASSISTANT = {
+    "type": "object",
+    "properties": {
+        "goal": {"type": "string", "description": "User's coding request (explain, hint, debug, fix, solve, test)", "minLength": 2, "maxLength": 600},
+        "mode": {"type": "string", "description": "explain, hint, re_explain, optimal, debug, solve, or submit_only", "enum": ["explain", "hint", "re_explain", "optimal", "debug", "solve", "submit_only"], "default": "solve"},
+        "language": {"type": "string", "description": "Target programming language (default Python)", "maxLength": 30, "default": "Python"},
+        "wants_submit": {"type": "boolean", "description": "True if user requested solve and submit", "default": False},
+        "target_device": {"type": "string", "description": "'phone', 'laptop', or 'auto'", "maxLength": 50, "default": "auto"},
+    },
+    "required": ["goal"],
+    "additionalProperties": False,
+}
+
+_SCHEMA_SCREEN_INTERACT = {
+    "type": "object",
+    "properties": {
+        "goal": {"type": "string", "description": "General UI goal across apps or websites (click, search, navigate, open result)", "minLength": 2, "maxLength": 500},
+        "target_device": {"type": "string", "description": "'phone', 'laptop', or 'auto'", "maxLength": 50, "default": "auto"},
+    },
+    "required": ["goal"],
+    "additionalProperties": False,
+}
 
 _SCHEMA_SCREEN_TASK = {
     "type": "object",
@@ -2371,6 +2480,32 @@ def build_default_registry() -> ToolRegistry:
         risk_level=2,
         handler=handle_press_keys,
         confirmation_template="Press '{keys}' on {target_device}?",
+    ))
+
+    registry.register(Tool(
+        name="inspect_screen",
+        description="Read and explain whatever is currently visible on the user's phone or laptop screen (articles, errors, forms, coding problems, videos) in simple English or Telugu.",
+        parameters=_SCHEMA_INSPECT_SCREEN,
+        risk_level=0,
+        handler=handle_inspect_screen,
+    ))
+
+    registry.register(Tool(
+        name="coding_assistant",
+        description="Read a live coding problem (LeetCode/editor), explain with examples/dry run, give hints, debug user's code, or implement and test a solution (stops before Submit).",
+        parameters=_SCHEMA_CODING_ASSISTANT,
+        risk_level=1,
+        handler=handle_coding_assistant,
+        confirmation_template="Submit the tested coding solution on {target_device}?",
+    ))
+
+    registry.register(Tool(
+        name="screen_interact",
+        description="Perform interactive UI steps (click button/result, search in website/app, play video, navigate) with live verification and confirmation gates for sensitive actions.",
+        parameters=_SCHEMA_SCREEN_INTERACT,
+        risk_level=1,
+        handler=handle_screen_interact,
+        confirmation_template="Proceed with sensitive screen action for '{goal}' on {target_device}?",
     ))
 
     registry.register(Tool(

@@ -162,7 +162,12 @@ COMMAND_SCHEMAS: Dict[str, Dict[str, Any]] = {
     "desktop_screen_action": {
         "description": "Performs a safe Windows UI Automation inspection or atomic UI interaction step.",
         "required_fields": [],
-        "optional_fields": ["action", "target", "x", "y", "text", "press_enter", "package", "app", "page", "keys", "direction"],
+        "optional_fields": ["action", "target", "x", "y", "text", "press_enter", "submit_enter", "replace_all", "command", "package", "app", "page", "keys", "direction"],
+    },
+    "accessibility_action": {
+        "description": "Performs a safe Android Accessibility inspection or atomic UI interaction step.",
+        "required_fields": [],
+        "optional_fields": ["action", "target", "x", "y", "text", "press_enter", "submit_enter", "replace_all", "command", "package"],
     },
 }
 

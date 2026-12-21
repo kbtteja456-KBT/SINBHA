@@ -54,8 +54,28 @@ class PreferencesManager(private val context: Context) {
         private const val KEY_CUSTOM_SONG_URI = "custom_song_uri"
         private const val KEY_USER_DISPLAY_NAME = "user_display_name"
         private const val KEY_DND_ALLOW_ALARMS = "dnd_allow_alarms"
+        private const val KEY_BIRD_OVERLAY_ENABLED = "bird_overlay_enabled"
+        private const val KEY_BIRD_NORMAL_EDGE_DP = "bird_normal_edge_dp"
+        private const val KEY_BIRD_LANDSCAPE_EDGE_DP = "bird_landscape_edge_dp"
+        private const val KEY_BIRD_AUTO_HIDE_VIDEO = "bird_auto_hide_video"
         const val DEFAULT_BACKEND_URL = "https://sinbha-backend.onrender.com"
     }
+
+    var isBirdOverlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BIRD_OVERLAY_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_BIRD_OVERLAY_ENABLED, value).apply()
+
+    var birdNormalEdgeOffsetDp: Int
+        get() = prefs.getInt(KEY_BIRD_NORMAL_EDGE_DP, 18).coerceIn(6, 32)
+        set(value) = prefs.edit().putInt(KEY_BIRD_NORMAL_EDGE_DP, value.coerceIn(6, 32)).apply()
+
+    var birdLandscapeEdgeOffsetDp: Int
+        get() = prefs.getInt(KEY_BIRD_LANDSCAPE_EDGE_DP, 32).coerceIn(18, 44)
+        set(value) = prefs.edit().putInt(KEY_BIRD_LANDSCAPE_EDGE_DP, value.coerceIn(18, 44)).apply()
+
+    var birdAutoHideVideo: Boolean
+        get() = prefs.getBoolean(KEY_BIRD_AUTO_HIDE_VIDEO, true)
+        set(value) = prefs.edit().putBoolean(KEY_BIRD_AUTO_HIDE_VIDEO, value).apply()
 
     var reminderSoundMode: String
         get() = prefs.getString(KEY_REMINDER_SOUND_MODE, "alarm_tone") ?: "alarm_tone"
@@ -90,10 +110,8 @@ class PreferencesManager(private val context: Context) {
             val arr = org.json.JSONArray(recentErrorsJson)
             val item = org.json.JSONObject().apply {
                 put("time", java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date()))
-                // Scrub potential tokens/passwords
-                val sanitized = message
-                    .replace(Regex("Bearer\\s+[a-zA-Z0-9_.-]+", RegexOption.IGNORE_CASE), "Bearer [REDACTED]")
-                    .replace(Regex("snb_dev_[a-zA-Z0-9_.-]+", RegexOption.IGNORE_CASE), "[REDACTED_DEV_TOKEN]")
+                // Scrub potential tokens/passwords without regex
+                val sanitized = redactSensitiveTokens(message)
                 put("message", sanitized)
             }
             arr.put(item)
@@ -174,6 +192,29 @@ class PreferencesManager(private val context: Context) {
     var isAuthPausedAlertShown: Boolean
         get() = prefs.getBoolean(KEY_AUTH_PAUSED_ALERT_SHOWN, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTH_PAUSED_ALERT_SHOWN, value).apply()
+
+    private fun redactSensitiveTokens(raw: String): String {
+        val prefixes = listOf("Bearer ", "bearer ", "snb_dev_", "snb_cmd_", "sk-", "gsk_", "xkeysib-")
+        var out = raw
+        for (pfx in prefixes) {
+            var idx = out.indexOf(pfx)
+            while (idx >= 0) {
+                val start = idx + pfx.length
+                var end = start
+                while (end < out.length && !out[end].isWhitespace() && out[end] != '"' && out[end] != ',' && out[end] != ')') {
+                    end++
+                }
+                if (end > start) {
+                    val replacement = if (pfx.lowercase().startsWith("bearer")) "Bearer [REDACTED]" else "[REDACTED_TOKEN]"
+                    out = out.substring(0, idx) + replacement + out.substring(end)
+                    idx = out.indexOf(pfx, idx + replacement.length)
+                } else {
+                    idx = out.indexOf(pfx, start)
+                }
+            }
+        }
+        return out
+    }
 
     fun clearSession() {
         prefs.edit()

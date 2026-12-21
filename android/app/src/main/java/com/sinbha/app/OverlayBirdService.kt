@@ -3,6 +3,7 @@ package com.sinbha.app
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,19 +11,22 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.PixelFormat
 import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -43,7 +47,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.TimeZone
 import kotlin.math.hypot
@@ -75,6 +78,7 @@ class OverlayBirdService : Service() {
 
     private var flightAnimator: ValueAnimator? = null
     private var perchSlideAnimator: ValueAnimator? = null
+    private var alphaFadeAnimator: ValueAnimator? = null
     private var flapHandler: Handler? = null
     private var flapIndex = 0
     private var isQuickChatOpen = false
@@ -82,10 +86,26 @@ class OverlayBirdService : Service() {
     private var isEdgeTucked = true
     private var hasPendingQuickChatCard = false
     private var customPerchY = -1
-    private val idleTuckHandler = Handler(Looper.getMainLooper())
-    private val idleTuckRunnable = Runnable {
-        if (!isReminderActive && !hasPendingQuickChatCard) {
-            tuckToLeftEdge()
+    private var perchYFraction = -1f
+    private var manualVideoDragOverride = false
+    private var lastAppliedVideoEdge = false
+    private val fadeHandler = Handler(Looper.getMainLooper())
+    private val fadeToTransparentRunnable = Runnable {
+        if (!isReminderActive && !isQuickChatOpen && !hasPendingQuickChatCard) {
+            fadeBirdToRestingOpacity()
+        }
+    }
+    private val videoWatchHandler = Handler(Looper.getMainLooper())
+    private val videoWatchRunnable = object : Runnable {
+        override fun run() {
+            if (!isServiceRunning) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val interactive = pm?.isInteractive ?: true
+            if (interactive && rootView != null && !isReminderActive && !isQuickChatOpen) {
+                evaluateVideoEdgeAdjustment()
+            }
+            val interval = if (interactive) 2500L else 12000L
+            videoWatchHandler.postDelayed(this, interval)
         }
     }
 
@@ -105,11 +125,17 @@ class OverlayBirdService : Service() {
         const val ACTION_SHOW_IDLE_BIRD = "com.sinbha.app.ACTION_SHOW_IDLE_BIRD"
         const val ACTION_DISMISS_BIRD = "com.sinbha.app.ACTION_DISMISS_BIRD"
         const val ACTION_STOP_OVERLAY = "com.sinbha.app.ACTION_STOP_OVERLAY"
+        const val ACTION_REFRESH_SETTINGS = "com.sinbha.app.ACTION_REFRESH_SETTINGS"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_TASK_TITLE = "extra_task_title"
         const val EXTRA_DUE_TEXT = "extra_due_text"
+        const val EXTRA_USER_EXPLICIT_STOP = "extra_user_explicit_stop"
         private const val NOTIFICATION_CHANNEL_ID = "sinbha_overlay_service_channel"
         private const val NOTIFICATION_ID = 2001
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
 
         fun launch(context: Context, taskId: Int, title: String, dueText: String) {
             val intent = Intent(context, OverlayBirdService::class.java).apply {
@@ -126,6 +152,8 @@ class OverlayBirdService : Service() {
         }
 
         fun startIdle(context: Context) {
+            val prefs = PreferencesManager(context)
+            if (!prefs.isBirdOverlayEnabled) return
             val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 Settings.canDrawOverlays(context)
             } else {
@@ -143,17 +171,54 @@ class OverlayBirdService : Service() {
                 }
             } catch (_: Exception) {}
         }
+
+        fun stopByUser(context: Context) {
+            val prefs = PreferencesManager(context)
+            prefs.isBirdOverlayEnabled = false
+            try {
+                val intent = Intent(context, OverlayBirdService::class.java).apply {
+                    action = ACTION_STOP_OVERLAY
+                    putExtra(EXTRA_USER_EXPLICIT_STOP, true)
+                }
+                context.startService(intent)
+            } catch (_: Exception) {}
+        }
+
+        fun refreshSettings(context: Context) {
+            val prefs = PreferencesManager(context)
+            if (!prefs.isBirdOverlayEnabled) {
+                stopByUser(context)
+                return
+            }
+            startIdle(context)
+            try {
+                val intent = Intent(context, OverlayBirdService::class.java).apply {
+                    action = ACTION_REFRESH_SETTINGS
+                }
+                context.startService(intent)
+            } catch (_: Exception) {}
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        isServiceRunning = true
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefs = PreferencesManager(this)
         apiClient = SinbhaApiClient(this)
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildForegroundNotification())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                buildForegroundNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, buildForegroundNotification())
+        }
+        videoWatchHandler.postDelayed(videoWatchRunnable, 2500L)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -164,6 +229,9 @@ class OverlayBirdService : Service() {
 
         when (intent?.action) {
             ACTION_STOP_OVERLAY -> {
+                if (intent.getBooleanExtra(EXTRA_USER_EXPLICIT_STOP, true)) {
+                    prefs.isBirdOverlayEnabled = false
+                }
                 removeOverlayView()
                 stopSelf()
                 return START_NOT_STICKY
@@ -171,8 +239,22 @@ class OverlayBirdService : Service() {
             ACTION_DISMISS_BIRD -> {
                 if (isReminderActive) {
                     dismissBirdGracefully()
-                } else {
+                } else if (prefs.isBirdOverlayEnabled && rootView == null) {
                     showIdlePerchedBird()
+                }
+            }
+            ACTION_REFRESH_SETTINGS -> {
+                if (!prefs.isBirdOverlayEnabled) {
+                    removeOverlayView()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (!isReminderActive && !isQuickChatOpen) {
+                    if (rootView == null) {
+                        showIdlePerchedBird()
+                    } else {
+                        evaluateVideoEdgeAdjustment(forceUpdate = true)
+                    }
                 }
             }
             ACTION_SHOW_BIRD -> {
@@ -182,12 +264,73 @@ class OverlayBirdService : Service() {
                 showOverlayBird()
             }
             ACTION_SHOW_IDLE_BIRD, null -> {
+                if (!prefs.isBirdOverlayEnabled && !isReminderActive) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 if (!isReminderActive && rootView == null) {
                     showIdlePerchedBird()
                 }
             }
         }
         return START_STICKY
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (rootView == null || isReminderActive) return
+        val (_, screenHeight) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+        if (perchYFraction > 0f) {
+            val maxY = (screenHeight - (100 * density).toInt()).coerceAtLeast((48 * density).toInt())
+            customPerchY = (screenHeight * perchYFraction).toInt().coerceIn((36 * density).toInt(), maxY)
+        }
+        manualVideoDragOverride = false
+        if (isQuickChatOpen) {
+            val params = windowParams ?: return
+            val poppedX = (12 * density).toInt()
+            val maxOpenY = (screenHeight - (340 * density).toInt()).coerceAtLeast((32 * density).toInt())
+            val openY = getLeftPerchY(screenHeight, density, forVideo = false).coerceAtMost(maxOpenY)
+            params.x = poppedX
+            params.y = openY
+            try {
+                rootView?.let { windowManager.updateViewLayout(it, params) }
+            } catch (_: Exception) {}
+        } else {
+            evaluateVideoEdgeAdjustment(forceUpdate = true)
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (prefs.isBirdOverlayEnabled && canDrawOverlays()) {
+            scheduleServiceRecovery(this)
+        }
+    }
+
+    private fun scheduleServiceRecovery(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val restartIntent = Intent(ctx, OverlayBirdService::class.java).apply {
+                action = ACTION_SHOW_IDLE_BIRD
+            }
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    ctx,
+                    2091,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    ctx,
+                    2091,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pi)
+        } catch (_: Exception) {}
     }
 
     private fun canDrawOverlays(): Boolean {
@@ -219,20 +362,73 @@ class OverlayBirdService : Service() {
         return Pair(displayMetrics.widthPixels, displayMetrics.heightPixels)
     }
 
-    private fun getLeftPerchY(screenHeight: Int, density: Float): Int {
-        val maxY = (screenHeight - (100 * density).toInt()).coerceAtLeast((84 * density).toInt())
-        val base = if (customPerchY > 0) customPerchY else (84 * density).toInt()
-        return base.coerceIn((48 * density).toInt(), maxY)
+    private fun isLandscapeOrVideoActive(): Boolean {
+        val (sw, sh) = getScreenDimensions()
+        val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE || sw > sh
+        if (!prefs.birdAutoHideVideo) return isLand
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val isAudioActive = try { audioMgr?.isMusicActive == true } catch (_: Exception) { false }
+        return isLand || isAudioActive
     }
 
-    private fun clearIdleTuckTimer() {
-        idleTuckHandler.removeCallbacks(idleTuckRunnable)
+    private fun computeRestingEdgeX(density: Float, forVideo: Boolean): Int {
+        val birdWidthPx = (62 * density).toInt()
+        val minVisiblePx = (24 * density).toInt()
+        val maxNegativeX = -(birdWidthPx - minVisiblePx)
+        val rawOffsetDp = if (forVideo) prefs.birdLandscapeEdgeOffsetDp else prefs.birdNormalEdgeOffsetDp
+        return (-(rawOffsetDp * density).toInt()).coerceAtLeast(maxNegativeX)
     }
 
-    private fun scheduleIdleTuckTimer() {
-        clearIdleTuckTimer()
-        if (hasPendingQuickChatCard) return
-        idleTuckHandler.postDelayed(idleTuckRunnable, 5500L)
+    private fun getLeftPerchY(screenHeight: Int, density: Float, forVideo: Boolean = false): Int {
+        val bottomGuard = if (forVideo) (screenHeight * 0.25f).toInt().coerceAtLeast((110 * density).toInt()) else (100 * density).toInt()
+        val maxY = (screenHeight - bottomGuard).coerceAtLeast((36 * density).toInt())
+        val defaultY = if (forVideo) (screenHeight * 0.22f).toInt() else (84 * density).toInt()
+        val base = if (customPerchY > 0) customPerchY else defaultY
+        val clamped = base.coerceIn((36 * density).toInt(), maxY)
+        return if (forVideo && !manualVideoDragOverride) clamped else base.coerceIn((36 * density).toInt(), (screenHeight - (100 * density).toInt()).coerceAtLeast((48 * density).toInt()))
+    }
+
+    private fun clearTransparencyTimer() {
+        fadeHandler.removeCallbacks(fadeToTransparentRunnable)
+        alphaFadeAnimator?.cancel()
+        alphaFadeAnimator = null
+    }
+
+    private fun scheduleTransparencyTimerAfterClose() {
+        clearTransparencyTimer()
+        if (isQuickChatOpen || isReminderActive) return
+        fadeHandler.postDelayed(fadeToTransparentRunnable, 3200L)
+    }
+
+    private fun fadeBirdToRestingOpacity() {
+        val birdIv = birdImageView ?: return
+        val startA = birdIv.alpha
+        val targetA = if (lastAppliedVideoEdge) 0.44f else 0.50f
+        alphaFadeAnimator?.cancel()
+        alphaFadeAnimator = ValueAnimator.ofFloat(startA, targetA).apply {
+            duration = 1200L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                if (!isQuickChatOpen && !isReminderActive) {
+                    birdIv.alpha = anim.animatedValue as Float
+                }
+            }
+            start()
+        }
+    }
+
+    private fun evaluateVideoEdgeAdjustment(forceUpdate: Boolean = false) {
+        val params = windowParams ?: return
+        if (rootView == null || isQuickChatOpen || isReminderActive) return
+        val isVideoEdge = isLandscapeOrVideoActive()
+        if (!forceUpdate && isVideoEdge == lastAppliedVideoEdge) return
+        lastAppliedVideoEdge = isVideoEdge
+        val (_, screenHeight) = getScreenDimensions()
+        val density = resources.displayMetrics.density
+        val targetX = computeRestingEdgeX(density, isVideoEdge)
+        val targetY = getLeftPerchY(screenHeight, density, forVideo = isVideoEdge)
+        val targetAlpha = if (isVideoEdge) 0.44f else 0.50f
+        animatePerchTo(targetX, targetY, targetAlpha)
     }
 
     private fun animatePerchTo(targetX: Int, targetY: Int, targetAlpha: Float) {
@@ -243,7 +439,7 @@ class OverlayBirdService : Service() {
         val startAlpha = birdIv?.alpha ?: targetAlpha
         perchSlideAnimator?.cancel()
         perchSlideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 280L
+            duration = 300L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedValue as Float
@@ -260,18 +456,20 @@ class OverlayBirdService : Service() {
 
     private fun showIdlePerchedBird() {
         removeOverlayView()
-        clearIdleTuckTimer()
+        clearTransparencyTimer()
         isReminderActive = false
         isQuickChatOpen = false
         isEdgeTucked = true
         currentTaskId = -1
 
-        val (screenWidth, screenHeight) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
         val birdWidth = (62 * density).toInt()
         val birdHeight = (88 * density).toInt()
-        val tuckedX = -(18 * density).toInt()
-        val perchY = getLeftPerchY(screenHeight, density)
+        val forVideo = isLandscapeOrVideoActive()
+        lastAppliedVideoEdge = forVideo
+        val tuckedX = computeRestingEdgeX(density, forVideo)
+        val perchY = getLeftPerchY(screenHeight, density, forVideo)
 
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -370,10 +568,16 @@ class OverlayBirdService : Service() {
         }.apply {
             setTextColor(Color.parseColor("#BE185D"))
         }
+        val stopBtn = createActionButton("🛑", "#FEE2E2") {
+            submitQuickChatMessage("STOP")
+        }.apply {
+            setTextColor(Color.parseColor("#DC2626"))
+        }
         val closeBtn = createActionButton("✕", "#64748B") {
             closeQuickChat()
         }
         header.addView(titleTv)
+        header.addView(stopBtn)
         header.addView(appBtn)
         header.addView(closeBtn)
         card.addView(header)
@@ -427,13 +631,6 @@ class OverlayBirdService : Service() {
                     false
                 }
             }
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    scheduleIdleTuckTimer()
-                }
-                override fun afterTextChanged(s: Editable?) {}
-            })
         }
         qcInputEditText = inputEt
 
@@ -487,14 +684,14 @@ class OverlayBirdService : Service() {
 
     private fun toggleQuickChat() {
         if (isQuickChatOpen) {
-            closeQuickChat()
+            qcInputEditText?.requestFocus()
         } else {
             openQuickChat()
         }
     }
 
     private fun tuckToLeftEdge() {
-        clearIdleTuckTimer()
+        clearTransparencyTimer()
         if (isQuickChatOpen) {
             isQuickChatOpen = false
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -502,37 +699,40 @@ class OverlayBirdService : Service() {
             quickChatLayout?.visibility = View.GONE
         }
         val params = windowParams ?: return
-        val (screenWidth, screenHeight) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
-        val tuckedX = -(18 * density).toInt()
-        val perchY = getLeftPerchY(screenHeight, density)
+        val forVideo = isLandscapeOrVideoActive()
+        lastAppliedVideoEdge = forVideo
+        val tuckedX = computeRestingEdgeX(density, forVideo)
+        val perchY = getLeftPerchY(screenHeight, density, forVideo)
         isEdgeTucked = true
         params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         try {
             rootView?.let { windowManager.updateViewLayout(it, params) }
         } catch (_: Exception) {}
-        animatePerchTo(tuckedX, perchY, 0.50f)
+        animatePerchTo(tuckedX, perchY, 1.0f)
+        scheduleTransparencyTimerAfterClose()
     }
 
     private fun openQuickChat() {
         val params = windowParams ?: return
         val card = quickChatLayout ?: return
-        val (screenWidth, screenHeight) = getScreenDimensions()
+        val (_, screenHeight) = getScreenDimensions()
         val density = resources.displayMetrics.density
         val poppedX = (12 * density).toInt()
-        val maxOpenY = (screenHeight - (380 * density).toInt()).coerceAtLeast((48 * density).toInt())
-        val openY = getLeftPerchY(screenHeight, density).coerceAtMost(maxOpenY)
+        val maxOpenY = (screenHeight - (380 * density).toInt()).coerceAtLeast((36 * density).toInt())
+        val openY = getLeftPerchY(screenHeight, density, forVideo = false).coerceAtMost(maxOpenY)
 
-        clearIdleTuckTimer()
+        clearTransparencyTimer()
         isQuickChatOpen = true
         isEdgeTucked = false
+        birdImageView?.alpha = 1.0f
         params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         card.visibility = View.VISIBLE
         try {
             rootView?.let { windowManager.updateViewLayout(it, params) }
         } catch (_: Exception) {}
         animatePerchTo(poppedX, openY, 1.0f)
-        scheduleIdleTuckTimer()
 
         qcInputEditText?.postDelayed({
             qcInputEditText?.requestFocus()
@@ -557,17 +757,16 @@ class OverlayBirdService : Service() {
     private fun submitQuickChatMessage(msg: String) {
         if (msg.isBlank()) return
         hasPendingQuickChatCard = false
-        scheduleIdleTuckTimer()
         appendQuickChatMessage(msg, isUser = true)
         qcSendButton?.isEnabled = false
-        val pendingTv = appendQuickChatMessage("Thinking...", isUser = false)
+        val pendingTv = appendQuickChatMessage("Checking & thinking...", isUser = false)
 
         val tz = TimeZone.getDefault()
         val tzOffsetMins = -(tz.getOffset(System.currentTimeMillis()) / 60000)
         val tzName = tz.id ?: "UTC"
 
         serviceScope.launch {
-            val res = apiClient.sendChat(msg, tzOffsetMins, tzName)
+            val res = apiClient.sendChat(msg, tzOffsetMins, tzName, sourceDevice = "phone", deviceId = prefs.deviceId)
             qcSendButton?.isEnabled = true
             when {
                 res == null -> pendingTv.text = "Could not connect to SINBHA."
@@ -579,7 +778,7 @@ class OverlayBirdService : Service() {
                         if (prop != null) prop.optString("message", "Please confirm below:") else "Done!"
                     }
                     val receipt = res.optJSONObject("action_receipt")?.optString("evidence", "") ?: ""
-                    pendingTv.text = if (receipt.isNotBlank()) "$reply\n\n✓ $receipt" else reply
+                    pendingTv.text = if (receipt.isNotBlank() && receipt != reply) "$reply\n\n✓ $receipt" else reply
                     if (res.optBoolean("task_confirmed", false) || res.has("task_action_performed")) {
                         CoroutineScope(Dispatchers.IO).launch {
                             try { AlarmScheduler.syncAndScheduleUpcoming(this@OverlayBirdService) } catch (_: Exception) {}
@@ -592,7 +791,6 @@ class OverlayBirdService : Service() {
                 else -> pendingTv.text = "Error: ${res.optString("error", "Request failed")}"
             }
             qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
-            scheduleIdleTuckTimer()
         }
     }
 
@@ -603,7 +801,6 @@ class OverlayBirdService : Service() {
         val density = resources.displayMetrics.density
 
         hasPendingQuickChatCard = true
-        clearIdleTuckTimer()
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -694,7 +891,6 @@ class OverlayBirdService : Service() {
                             }
                         }
                         qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
-                        scheduleIdleTuckTimer()
                     }
                 }
                 btnCancel.setOnClickListener {
@@ -710,7 +906,6 @@ class OverlayBirdService : Service() {
                             setTextColor(Color.parseColor("#DC2626"))
                         }
                         actionsRow.addView(statusTv)
-                        scheduleIdleTuckTimer()
                     }
                 }
                 actionsRow.addView(btnConfirm)
@@ -741,7 +936,6 @@ class OverlayBirdService : Service() {
                             try { AlarmScheduler.syncAndScheduleUpcoming(this@OverlayBirdService) } catch (_: Exception) {}
                         }
                         qcScrollView?.post { qcScrollView?.fullScroll(View.FOCUS_DOWN) }
-                        scheduleIdleTuckTimer()
                     }
                 }
                 btnCancel.setOnClickListener {
@@ -753,7 +947,6 @@ class OverlayBirdService : Service() {
                         actionsRow.removeAllViews()
                         val st = TextView(this@OverlayBirdService).apply { text = "✕ Cancelled"; textSize = 11.5f }
                         actionsRow.addView(st)
-                        scheduleIdleTuckTimer()
                     }
                 }
                 actionsRow.addView(btnConfirm)
@@ -816,7 +1009,7 @@ class OverlayBirdService : Service() {
 
     private fun showOverlayBird() {
         removeOverlayView()
-        clearIdleTuckTimer()
+        clearTransparencyTimer()
         isReminderActive = true
         isQuickChatOpen = false
         isEdgeTucked = false
@@ -1146,7 +1339,7 @@ class OverlayBirdService : Service() {
                     val dy = event.rawY - touchY
                     if (hypot(dx.toDouble(), dy.toDouble()) > 12.0) {
                         hasDragged = true
-                        clearIdleTuckTimer()
+                        clearTransparencyTimer()
                         birdImageView?.alpha = 1.0f
                         params.x = initialX + dx.toInt()
                         params.y = initialY + dy.toInt()
@@ -1162,8 +1355,14 @@ class OverlayBirdService : Service() {
                     } else if (!isReminderActive) {
                         val (_, sh) = getScreenDimensions()
                         val density = resources.displayMetrics.density
-                        customPerchY = params.y.coerceIn((48 * density).toInt(), (sh - (100 * density).toInt()).coerceAtLeast(100))
-                        scheduleIdleTuckTimer()
+                        customPerchY = params.y.coerceIn((36 * density).toInt(), (sh - (100 * density).toInt()).coerceAtLeast(100))
+                        perchYFraction = if (sh > 0) customPerchY.toFloat() / sh.toFloat() else -1f
+                        if (isLandscapeOrVideoActive()) {
+                            manualVideoDragOverride = true
+                        }
+                        if (!isQuickChatOpen) {
+                            scheduleTransparencyTimerAfterClose()
+                        }
                     }
                     true
                 }
@@ -1336,7 +1535,7 @@ class OverlayBirdService : Service() {
     }
 
     private fun removeOverlayView() {
-        clearIdleTuckTimer()
+        clearTransparencyTimer()
         perchSlideAnimator?.cancel()
         stopFlappingAnimation()
         flightAnimator?.cancel()
@@ -1370,21 +1569,33 @@ class OverlayBirdService : Service() {
     }
 
     private fun buildForegroundNotification(): Notification {
-        val stopIntent = Intent(this, OverlayBirdService::class.java).apply {
-            action = ACTION_STOP_OVERLAY
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
-        val pStop = PendingIntent.getService(
+        val pOpenApp = PendingIntent.getActivity(
             this,
             0,
-            stopIntent,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val hideIntent = Intent(this, OverlayBirdService::class.java).apply {
+            action = ACTION_STOP_OVERLAY
+            putExtra(EXTRA_USER_EXPLICIT_STOP, true)
+        }
+        val pHide = PendingIntent.getService(
+            this,
+            1,
+            hideIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("SINBHA Companion Active")
-            .setContentText("Quetzal resting at left edge — tap to hide")
+            .setContentTitle("SINBHA Quick Text Bird 24/7")
+            .setContentText("Quetzal ready at screen edge — tap to open SINBHA")
             .setSmallIcon(R.drawable.ic_sinbha)
-            .setContentIntent(pStop)
+            .setContentIntent(pOpenApp)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide Bird", pHide)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()
@@ -1392,6 +1603,8 @@ class OverlayBirdService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isServiceRunning = false
+        videoWatchHandler.removeCallbacksAndMessages(null)
         removeOverlayView()
         serviceScope.cancel()
     }

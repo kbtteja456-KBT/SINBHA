@@ -1,5 +1,6 @@
 package com.sinbha.app
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -9,9 +10,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +58,7 @@ class SinbhaCompanionService : Service() {
     private var webSocket: WebSocket? = null
     private var isWsConnecting = false
     private var reconnectAttempts = 0
+    private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private val processedCommandIds = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
     companion object {
@@ -165,21 +172,93 @@ class SinbhaCompanionService : Service() {
         }
 
         initOkHttp()
+        registerNetworkRecoveryCallback()
         startWebSocketConnection()
         startPollingLoop()
+        ensureOverlayBirdAliveIfEnabled()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureOverlayBirdAliveIfEnabled()
         // Return START_STICKY to guarantee restart if killed by OS
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val restartIntent = Intent(applicationContext, SinbhaCompanionService::class.java)
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    applicationContext,
+                    2092,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    applicationContext,
+                    2092,
+                    restartIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pi)
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        unregisterNetworkRecoveryCallback()
         try {
             webSocket?.close(1000, "Service destroyed")
         } catch (e: Exception) {}
         serviceScope.cancel()
+    }
+
+    private fun ensureOverlayBirdAliveIfEnabled() {
+        try {
+            val canOverlay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Settings.canDrawOverlays(applicationContext)
+            } else {
+                true
+            }
+            if (prefs.isBirdOverlayEnabled && canOverlay && !OverlayBirdService.isServiceRunning) {
+                OverlayBirdService.startIdle(applicationContext)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun registerNetworkRecoveryCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    reconnectAttempts = 0
+                    val token = prefs.commandToken ?: prefs.sessionToken
+                    if (!token.isNullOrEmpty() && !prefs.wsConnected && !isWsConnecting) {
+                        serviceScope.launch {
+                            delay(250L)
+                            connectWebSocket(token)
+                        }
+                    }
+                }
+            }
+            connectivityCallback = cb
+            cm.registerNetworkCallback(req, cb)
+        } catch (_: Exception) {}
+    }
+
+    private fun unregisterNetworkRecoveryCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            connectivityCallback?.let { cm.unregisterNetworkCallback(it) }
+            connectivityCallback = null
+        } catch (_: Exception) {}
     }
 
     private fun createNotificationChannel() {
@@ -447,9 +526,10 @@ class SinbhaCompanionService : Service() {
                             } catch (e: Exception) {}
                         }
 
-                        // Periodically sync alarms (every 60s)
+                        // Periodically verify 24/7 bird overlay health if enabled & screen awake (every 60s)
                         if (now - lastAlarmSyncTime > 60_000L) {
                             lastAlarmSyncTime = now
+                            ensureOverlayBirdAliveIfEnabled()
                             try {
                                 AlarmScheduler.syncAndScheduleUpcoming(applicationContext)
                             } catch (e: Exception) {}
@@ -768,18 +848,23 @@ class SinbhaCompanionService : Service() {
                         val x = payload.optDouble("x", 0.0).toFloat()
                         val y = payload.optDouble("y", 0.0).toFloat()
                         val pkg = payload.optString("package")
+                        val replaceAll = payload.optBoolean("replace_all", false)
+                        val submitEnter = payload.optBoolean("submit_enter", payload.optBoolean("press_enter", false))
+                        val mediaCmd = payload.optString("command", target.ifEmpty { "toggle" })
 
                         val outcome: JSONObject = when (act.lowercase()) {
                             "dump_screen", "dump_tree" -> s.dumpScreenTree()
                             "tap_element" -> s.tapElement(target)
                             "tap_coordinates" -> s.tapCoordinates(x, y)
-                            "type_text" -> s.typeText(text, target.ifEmpty { null })
+                            "type_text" -> s.typeText(text, target.ifEmpty { null }, replaceAll = replaceAll, submitEnter = submitEnter)
+                            "select_all_type" -> s.typeText(text, target.ifEmpty { null }, replaceAll = true, submitEnter = submitEnter)
                             "scroll_forward" -> s.scroll(forward = true)
                             "scroll_backward" -> s.scroll(forward = false)
                             "press_back" -> s.pressBack()
                             "press_home" -> s.pressHome()
                             "open_app" -> s.openAppByPackage(pkg.ifEmpty { target })
                             "capture_screen" -> s.captureScreenBase64()
+                            "media_control", "media_play_pause" -> s.performMediaAction(mediaCmd)
                             else -> JSONObject().apply {
                                 put("success", false)
                                 put("error", "UNKNOWN_ACTION")

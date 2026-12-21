@@ -120,6 +120,8 @@ class ChatRequest(BaseModel):
     tz_offset_minutes: Optional[int] = None
     tz_offset: Optional[int] = None
     timezone: Optional[str] = None
+    source_device: Optional[str] = None
+    device_id: Optional[str] = None
 
 class ActionConfirmRequest(BaseModel):
     action: str  # "confirm" or "cancel"
@@ -738,6 +740,8 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
 
     # RULE 3 & 7: STOP check comes FIRST (Per-User, before any DB reads or usage caps!)
     if user_msg.upper() == "STOP":
+        from app.screen_intelligence import cancel_active_screen_task
+        cancel_active_screen_task(user_id)
         db.set_emergency_stopped(user_id, True)
         db.save_message(user_id, "user", user_msg)
         
@@ -779,7 +783,20 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         db.set_emergency_stopped(user_id, False)
         db.log_audit(user_id, "STOP_RESUMED", "Chat resumed by normal message.")
 
-    # Resolve pending task action / proposal / memory action from single DB lookup (0 extra trips!)
+    # Resolve which device the user is typing/messaging from ('phone', 'laptop', or None)
+    resolved_source_device = None
+    if payload.source_device:
+        sd_low = payload.source_device.strip().lower()
+        if any(k in sd_low for k in ("android", "phone", "mobile")):
+            resolved_source_device = "phone"
+        elif any(k in sd_low for k in ("win", "laptop", "pc", "desktop", "electron")):
+            resolved_source_device = "laptop"
+    elif payload.device_id and all_user_devs:
+        for ud in all_user_devs:
+            if ud.get("device_id") == payload.device_id:
+                p_low = (ud.get("platform") or "").lower()
+                resolved_source_device = "phone" if any(k in p_low for k in ("android", "phone")) else ("laptop" if any(k in p_low for k in ("win", "laptop", "desktop")) else None)
+                break
     pending_task_act = None
     pending_task = None
     pending_mem = pending_act
@@ -959,6 +976,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
                 "raw_user_devices": active_devs,
                 "user_settings": all_settings or {},
                 "already_confirmed": True,
+                "source_device": resolved_source_device,
             }
 
             tool_res = {}
@@ -1040,6 +1058,36 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         else:
             db.clear_pending_action(user_id)
 
+    # Fast deterministic local command bypass (zero LLM round-trip for scroll/back/home/pause/play)
+    try:
+        from app.screen_intelligence import try_fast_local_command
+        fast_res = await try_fast_local_command(
+            user_id=user_id,
+            user_message=user_msg,
+            relay_manager=relay_manager,
+            db_module=db,
+            source_device=resolved_source_device,
+        )
+        if fast_res is not None:
+            fast_reply = fast_res["reply"]
+            if getattr(db, "is_sqlite", False):
+                db.save_message(user_id, "user", user_msg)
+                db.save_message(user_id, "assistant", fast_reply)
+            elif background_tasks is not None:
+                background_tasks.add_task(db.save_message, user_id, "user", user_msg)
+                background_tasks.add_task(db.save_message, user_id, "assistant", fast_reply)
+            else:
+                await asyncio.to_thread(db.save_message, user_id, "user", user_msg)
+                await asyncio.to_thread(db.save_message, user_id, "assistant", fast_reply)
+            return JSONResponse({
+                "reply": fast_reply,
+                "proposal": None,
+                "action_receipt": fast_res.get("action_receipt"),
+                "trace": fast_res.get("trace", {}),
+            })
+    except Exception as fast_err:
+        logger.debug(f"Fast router fallback: {fast_err}")
+
     # 4. Agent Tool-Calling Loop (Step C1) - prior history, facts, devices & settings already loaded in 1 RTT!
     if background_tasks is not None:
         background_tasks.add_task(db.log_audit, user_id, "CHAT_MESSAGE", f"User sent: '{user_msg[:80]}...'")
@@ -1120,6 +1168,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             all_settings=all_settings,
             raw_user_devices=user_devices_list,
             initial_stopped=was_stopped,
+            source_device=resolved_source_device,
         )
         if getattr(db, "is_sqlite", False):
             db.save_message(user_id, "user", user_msg)
@@ -1856,6 +1905,8 @@ async def confirm_action_endpoint(payload: ActionConfirmRequest, user: dict = De
 async def stop_endpoint(user: dict = Depends(get_current_user)):
     """Per-user emergency stop switch."""
     user_id = user["id"]
+    from app.screen_intelligence import cancel_active_screen_task
+    cancel_active_screen_task(user_id)
     db.set_emergency_stopped(user_id, True)
     relay_manager.on_emergency_stop(user_id)
     db.cancel_pending_proposal(user_id, reason="Emergency STOP button clicked in header")

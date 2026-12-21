@@ -25,10 +25,16 @@ class BootReceiver : BroadcastReceiver() {
             // 1. Immediate local restore from cache
             AlarmScheduler.rescheduleFromCache(context)
 
-            // 2. Start persistent background companion service
+            // 2. Start persistent background companion service & 24/7 floating bird if enabled
             try {
                 SinbhaCompanionService.start(context)
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
+            try {
+                val p = PreferencesManager(context)
+                if (p.isBirdOverlayEnabled) {
+                    OverlayBirdService.startIdle(context)
+                }
+            } catch (_: Exception) {}
 
             // 3. Cloud sync in background
             val scope = CoroutineScope(Dispatchers.IO)

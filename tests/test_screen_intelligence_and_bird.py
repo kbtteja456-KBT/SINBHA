@@ -1,0 +1,434 @@
+"""
+Comprehensive functional, latency, cross-device, coding assistant, and overlay
+contract tests for SINBHA Screen Intelligence, Coding Assistant, and Bird Lifecycle.
+"""
+
+import json
+import time
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import database as db
+from app.agent_loop import _select_relevant_tools
+from app.agent_tools import default_registry
+from app.android_screen_agent import active_screen_sessions
+from app.main import app
+from app.screen_intelligence import (
+    _SCREEN_CACHE,
+    extract_structured_screen_context,
+    inspect_and_explain_screen,
+    invalidate_screen_cache,
+    run_coding_assistant,
+    run_general_screen_task,
+    try_fast_local_command,
+)
+
+
+def _setup_verified_user_and_devices():
+    email = f"si_test_{int(time.time() * 1000)}_{len(_SCREEN_CACHE)}@sinbha.local"
+    u = db.create_user(email, "Password123!", is_18=True, agreed_terms=True)
+    uid = u["id"] if isinstance(u, dict) else u
+    vtok = db.create_email_verification_token(uid)
+    db.verify_email_with_token(vtok)
+    d1 = db.create_or_register_device(uid, "android_phone_1", "Realme Phone", "android", password="Password123!", is_signup=True)
+    d2 = db.create_or_register_device(uid, "win_laptop_1", "My Laptop", "windows", is_signup=True)
+    if d2.get("pairing_code"):
+        db.approve_device_pairing(uid, d2["pairing_code"])
+    tok = db.create_session(uid)
+    return uid, tok
+
+
+class TestBirdAndOverlayContracts:
+    def test_android_bird_lifecycle_chat_box_and_video_mode(self):
+        bird_kt = Path("android/app/src/main/java/com/sinbha/app/OverlayBirdService.kt").read_text(encoding="utf-8")
+        comp_kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
+        boot_kt = Path("android/app/src/main/java/com/sinbha/app/BootReceiver.kt").read_text(encoding="utf-8")
+        prefs_kt = Path("android/app/src/main/java/com/sinbha/app/PreferencesManager.kt").read_text(encoding="utf-8")
+        manifest = Path("android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+
+        # 1. 24/7 availability across reboot, task removal, watchdog & connectivity
+        assert 'android:stopWithTask="false"' in manifest
+        assert "OverlayBirdService.startIdle(context)" in boot_kt
+        assert "ensureOverlayBirdAliveIfEnabled()" in comp_kt
+        assert "registerNetworkRecoveryCallback()" in comp_kt
+        assert "scheduleServiceRecovery" in bird_kt
+        assert "isBirdOverlayEnabled" in prefs_kt
+        # Tapping foreground notification opens app instead of stopping bird
+        assert 'addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hide Bird", pHide)' in bird_kt
+
+        # 2. Chat box NEVER closes on 5s timer; only fades bird transparency after explicit close
+        assert "scheduleIdleTuckTimer" not in bird_kt
+        assert "clearIdleTuckTimer" not in bird_kt
+        assert "fadeToTransparentRunnable" in bird_kt
+        assert "fadeHandler.postDelayed(fadeToTransparentRunnable, 3200L)" in bird_kt
+        assert "clearTransparencyTimer()" in bird_kt
+
+        # 3. Landscape / Video edge adjustment + configurable distance
+        assert "onConfigurationChanged(newConfig: Configuration)" in bird_kt
+        assert "isLandscapeOrVideoActive()" in bird_kt
+        assert "birdLandscapeEdgeOffsetDp" in prefs_kt
+
+    def test_windows_overlay_chat_never_auto_closes_and_handles_video_mode(self):
+        ov_js = Path("electron/overlay.js").read_text(encoding="utf-8")
+        main_js = Path("electron/main.js").read_text(encoding="utf-8")
+        sec_js = Path("electron/command_security.js").read_text(encoding="utf-8")
+
+        assert "scheduleIdleTuckTimer" not in ov_js
+        assert "fadeToTransparent" in ov_js or "fadeTransparencyTimer" in ov_js
+        assert "clearTransparencyTimer" in ov_js
+        assert "onVideoPlaybackMode" in ov_js
+        assert "checkForegroundFullscreenVideo" in main_js
+        assert "checkForegroundFullscreenVideo" in sec_js
+        assert "source_device: 'laptop'" in main_js
+
+
+class TestScreenIntelligenceAndCodingAssistant:
+    @pytest.mark.asyncio
+    async def test_fast_local_command_scroll_and_cross_device_routing(self):
+        uid, _ = _setup_verified_user_and_devices()
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+
+        # Before dump -> Scroll down -> After dump (changed text -> verified!)
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                {"status": "succeeded", "result": {"success": True, "package": "com.google.android.youtube", "visible_text": "Top video A"}},
+                {"status": "succeeded", "result": {"success": True, "action": "scroll", "movement": True}},
+                {"status": "succeeded", "result": {"success": True, "package": "com.google.android.youtube", "visible_text": "Next video B"}},
+            ]
+        )
+
+        t0 = time.perf_counter()
+        res = await try_fast_local_command(
+            user_id=uid,
+            user_message="scroll down",
+            relay_manager=mock_relay,
+            db_module=db,
+            source_device="phone",
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert res is not None
+        assert res["fast_path"] is True
+        assert "verified screen change" in res["reply"]
+        assert elapsed_ms < 500.0
+        # Target must be phone (source_device="phone")
+        first_sent = mock_relay.relay_command.call_args_list[0].args[1]
+        assert first_sent["target_device"] == "android_phone_1"
+        assert first_sent["type"] == "accessibility_action"
+
+        # Now user on phone asks to pause video on laptop!
+        mock_relay.relay_command.reset_mock()
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"success": True, "message": "Toggled media playback on Windows."}}
+        )
+        res_win = await try_fast_local_command(
+            user_id=uid,
+            user_message="pause video on my laptop",
+            relay_manager=mock_relay,
+            db_module=db,
+            source_device="phone",
+        )
+        assert res_win is not None
+        win_sent = mock_relay.relay_command.call_args_list[0].args[1]
+        assert win_sent["target_device"] == "win_laptop_1"
+        assert win_sent["type"] == "desktop_screen_action"
+
+    @pytest.mark.asyncio
+    async def test_inspect_screen_coding_explain_telugu_hint_and_privacy_block(self):
+        uid, _ = _setup_verified_user_and_devices()
+        invalidate_screen_cache(uid)
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+
+        # Partial screen first -> scrolls -> finds Examples & Constraints -> restores scroll!
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                # Initial dump_tree (missing Constraints)
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode - Google Chrome",
+                        "url": "https://leetcode.com/problems/two-sum/",
+                        "can_scroll_forward": True,
+                        "visible_text": "Two Sum\nGiven an array of integers nums and an integer target, return indices.",
+                        "nodes": [
+                            {"name": "Code editor", "role": "Edit", "is_editable": True, "value": "class Solution:\n    def twoSum(self, nums, target):\n        pass"}
+                        ],
+                    },
+                },
+                # scroll_forward
+                {"status": "succeeded", "result": {"success": True}},
+                # second dump_tree with Example 1 & Constraints
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode - Google Chrome",
+                        "visible_text": "Example 1: Input: nums = [2,7,11,15], target = 9 Output: [0,1]\nConstraints: 2 <= nums.length <= 10^4",
+                        "nodes": [],
+                    },
+                },
+                # scroll_backward restore
+                {"status": "succeeded", "result": {"success": True}},
+            ]
+        )
+
+        llm_calls = []
+
+        async def fake_llm(sys_msg, usr_prompt, max_tokens=850, temperature=0.25):
+            llm_calls.append((sys_msg, usr_prompt))
+            return True, "Two Sum asks you to find two numbers in the list that add up to target. Example: nums=[2,7], target=9 -> [0,1]."
+
+        with patch("app.screen_intelligence._call_text_llm", side_effect=fake_llm):
+            res = await inspect_and_explain_screen(
+                user_id=uid,
+                question="Explain this problem in Telugu",
+                target_device="laptop",
+                relay_manager=mock_relay,
+                db_module=db,
+                source_device="phone",
+                mode="explain_problem",
+            )
+
+        assert res["success"] is True
+        assert res["category"] == "coding_platform"
+        assert "Example 1:" in llm_calls[0][1]
+        assert "Constraints:" in llm_calls[0][1]
+        assert "Telugu" in llm_calls[0][0]
+        assert "class Solution:" in llm_calls[0][1]
+
+        # Protected banking app MUST be blocked before returning screen content
+        invalidate_screen_cache(uid)
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={
+                "status": "succeeded",
+                "result": {
+                    "success": False,
+                    "error": "NEVER_TOUCH_APP",
+                    "message": "Inspection blocked: active app 'com.phonepe.app' is in the safety never-touch list.",
+                },
+            }
+        )
+        blocked = await inspect_and_explain_screen(
+            user_id=uid,
+            question="What is on my phone screen?",
+            target_device="phone",
+            relay_manager=mock_relay,
+            db_module=db,
+        )
+        assert blocked["success"] is False
+
+    @pytest.mark.asyncio
+    async def test_solve_coding_problem_bounded_retry_test_verify_and_submit_gate(self):
+        uid, _ = _setup_verified_user_and_devices()
+        invalidate_screen_cache(uid)
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+
+        # Flow:
+        # 1. Initial dump_tree (with Example + Constraints + Run + Submit)
+        # 2. select_all_type (attempt 1 code)
+        # 3. dump_tree after type
+        # 4. click_element Run
+        # 5. dump_tree shows Wrong Answer -> triggers bounded retry #2!
+        # 6. select_all_type (attempt 2 fixed code)
+        # 7. dump_tree after type
+        # 8. click_element Run
+        # 9. dump_tree shows Accepted -> stops cleanly BEFORE Submit with confirmation required!
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode",
+                        "visible_text": "Two Sum\nExample 1: Input: nums = [2,7], target = 9 Output: [0,1]\nConstraints: 2 <= nums.length <= 10^4\nRun\nSubmit",
+                        "nodes": [
+                            {"name": "Code", "role": "Edit", "is_editable": True, "value": "class Solution:\n    def twoSum(self, nums, target):"},
+                            {"name": "Run", "role": "Button", "is_clickable": True, "bounds": {"center_x": 800, "center_y": 900}},
+                            {"name": "Submit", "role": "Button", "is_clickable": True, "bounds": {"center_x": 900, "center_y": 900}},
+                        ],
+                    },
+                },
+                {"status": "succeeded", "result": {"success": True}},
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode",
+                        "visible_text": "Run\nSubmit",
+                        "nodes": [{"name": "Run", "role": "Button", "is_clickable": True, "bounds": {"center_x": 800, "center_y": 900}}],
+                    },
+                },
+                {"status": "succeeded", "result": {"success": True}},
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode",
+                        "visible_text": "Wrong Answer on test case 1\nRun\nSubmit",
+                        "nodes": [{"name": "Run", "role": "Button", "is_clickable": True, "bounds": {"center_x": 800, "center_y": 900}}],
+                    },
+                },
+                {"status": "succeeded", "result": {"success": True}},
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode",
+                        "visible_text": "Run\nSubmit",
+                        "nodes": [{"name": "Run", "role": "Button", "is_clickable": True, "bounds": {"center_x": 800, "center_y": 900}}],
+                    },
+                },
+                {"status": "succeeded", "result": {"success": True}},
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode",
+                        "visible_text": "Accepted\nRuntime: 4 ms\nSubmit",
+                        "nodes": [{"name": "Submit", "role": "Button", "is_clickable": True, "bounds": {"center_x": 900, "center_y": 900}}],
+                    },
+                },
+            ]
+        )
+
+        llm_solutions = iter([
+            (True, json.dumps({"code": "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 0]", "time_complexity": "O(1)", "space_complexity": "O(1)", "summary": "Draft"})),
+            (True, json.dumps({"code": "class Solution:\n    def twoSum(self, nums, target):\n        seen = {}\n        for i, num in enumerate(nums):\n            need = target - num\n            if need in seen:\n                return [seen[need], i]\n            seen[num] = i", "time_complexity": "O(n)", "space_complexity": "O(n)", "summary": "Hash map lookup"})),
+        ])
+
+        with patch("app.screen_intelligence._call_text_llm", new=AsyncMock(side_effect=lambda *a, **kw: next(llm_solutions))):
+            res = await run_coding_assistant(
+                user_id=uid,
+                goal="Solve and submit this problem in Python",
+                mode="solve",
+                wants_submit=True,
+                target_device="laptop",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+
+        assert res["success"] is True
+        assert res["tests_passed"] is True
+        assert res["requires_confirmation"] is True
+        assert res["pending_submit"] is True
+        # Ensure Submit was NEVER clicked without confirmation
+        dispatched_actions = [c.args[1]["payload"] for c in mock_relay.relay_command.call_args_list]
+        assert not any(p.get("target") == "Submit" for p in dispatched_actions)
+
+    @pytest.mark.asyncio
+    async def test_general_screen_task_verifies_changes_and_gates_sensitive_actions(self):
+        uid, _ = _setup_verified_user_and_devices()
+        invalidate_screen_cache(uid)
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                # Observe step 1
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "package": "com.android.chrome",
+                        "visible_text": "Google\nSearch box",
+                        "nodes": [{"text": "Search", "is_editable": True, "is_clickable": True, "bounds": {"center_x": 300, "center_y": 200}}],
+                    },
+                },
+                # Act type_text
+                {"status": "succeeded", "result": {"success": True}},
+                # Verify step 1 (screen changed!)
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "package": "com.android.chrome",
+                        "visible_text": "Python Tutorials - W3Schools\nLearn Python",
+                        "nodes": [{"text": "W3Schools Python", "is_clickable": True, "bounds": {"center_x": 300, "center_y": 420}}],
+                    },
+                },
+                # Observe step 2 -> returns finished
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "package": "com.android.chrome",
+                        "visible_text": "Python Tutorials - W3Schools",
+                        "nodes": [],
+                    },
+                },
+            ]
+        )
+
+        actions = iter([
+            '{"action": "type_text", "text": "Python tutorials"}',
+            '{"action": "finished", "summary": "Searched Google for Python tutorials and opened results."}',
+        ])
+
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(side_effect=lambda *a, **kw: next(actions))):
+            res = await run_general_screen_task(
+                user_id=uid,
+                goal="Search Google for Python tutorials",
+                target_device="phone",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+
+        assert res["success"] is True
+        assert res["step_log"][0]["verified_changed"] is True
+        assert "latency" in res
+
+    def test_chat_endpoint_routes_fast_command_without_llm_and_stops_cleanly(self):
+        uid, tok = _setup_verified_user_and_devices()
+        client = TestClient(app)
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        with patch("app.main.relay_manager") as mock_rm, patch("app.agent_loop.run_agent_loop", new_callable=AsyncMock) as mock_llm_loop:
+            mock_rm.is_device_connected.return_value = True
+            mock_rm.relay_command = AsyncMock(return_value={"success": True})
+            mock_rm.wait_for_command_completion = AsyncMock(
+                side_effect=[
+                    {"status": "succeeded", "result": {"success": True, "package": "com.android.chrome", "visible_text": "Top"}},
+                    {"status": "succeeded", "result": {"success": True}},
+                    {"status": "succeeded", "result": {"success": True, "package": "com.android.chrome", "visible_text": "Bottom"}},
+                ]
+            )
+
+            r = client.post(
+                "/api/chat",
+                json={"message": "scroll down", "source_device": "phone"},
+                headers=headers,
+            )
+            assert r.status_code == 200
+            data = r.json()
+            assert data["action_receipt"]["route"] == "fast_local_relay"
+            assert data["trace"]["fast_path"] is True
+            assert mock_llm_loop.call_count == 0
+
+            # Emergency STOP clears active tasks cleanly
+            r_stop = client.post("/api/stop", headers=headers)
+            assert r_stop.status_code == 200
+            assert r_stop.json()["status"] == "stopped"
+            db.set_emergency_stopped(uid, False)
+
+    def test_new_tool_schemas_gemini_compatible_and_scoped(self):
+        for name in ("inspect_screen", "coding_assistant", "screen_interact"):
+            tool = default_registry.get(name)
+            assert tool is not None
+            props = tool.parameters.get("properties", {})
+            for pname, pdef in props.items():
+                assert isinstance(pdef.get("type"), str)
+
+        all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
+        coding_tools = {t["function"]["name"] for t in _select_relevant_tools(all_names, default_registry, "explain this leetcode problem", [], [])}
+        assert {"inspect_screen", "coding_assistant", "screen_interact"}.issubset(coding_tools)
+        active_screen_sessions.clear()

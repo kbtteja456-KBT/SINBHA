@@ -625,6 +625,38 @@
             </div>
           </div>
 
+          <div class="setting-field-group" style="margin-top: 14px; background: #fdf2f8; border: 1px solid #fbcfe8; border-radius: 10px; padding: 12px;">
+            <div class="setting-switch-row" style="margin-bottom: 10px;">
+              <label class="setting-switch">
+                <input type="checkbox" id="birdOverlayEnabledToggle" checked>
+                <span class="setting-slider"></span>
+              </label>
+              <div class="setting-switch-info">
+                <strong>24/7 Floating Quick Text Bird</strong>
+                <span class="setting-desc">Keep Quetzal bird available over other apps even when SINBHA is minimized or closed</span>
+              </div>
+            </div>
+
+            <div class="setting-switch-row" style="margin-bottom: 10px;">
+              <label class="setting-switch">
+                <input type="checkbox" id="birdAutoHideVideoToggle" checked>
+                <span class="setting-slider"></span>
+              </label>
+              <div class="setting-switch-info">
+                <strong>Auto-Shift Bird During Video / Landscape</strong>
+                <span class="setting-desc">Move bird closer to the screen edge during fullscreen or landscape video playback</span>
+              </div>
+            </div>
+
+            <div>
+              <div style="display: flex; justify-content: space-between; font-size: 0.82rem; font-weight: 600; color: #9d174d; margin-bottom: 4px;">
+                <span>Video Mode Edge Tuck Distance</span>
+                <span id="birdLandscapeEdgeVal">32 dp</span>
+              </div>
+              <input type="range" id="birdLandscapeEdgeSlider" min="18" max="44" value="32" style="width: 100%; accent-color: #ec4899;">
+            </div>
+          </div>
+
           <div style="margin-top: 14px; display: flex; gap: 8px; flex-wrap: wrap;">
             <button type="button" id="testBirdNativeBtn" class="confirm-btn-primary" style="flex: 1; min-width: 140px; justify-content: center;">
               🕊️ Test Bird Flight

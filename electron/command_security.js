@@ -782,8 +782,8 @@ const ALLOWED_KEY_COMBINATIONS = new Set([
   'enter', 'return', 'tab', 'esc', 'escape', 'space', 'backspace', 'delete',
   'up', 'down', 'left', 'right', 'pageup', 'pagedown', 'home', 'end',
   'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12',
-  'ctrl+c', 'ctrl+v', 'ctrl+z', 'ctrl+a', 'ctrl+s', 'ctrl+f', 'ctrl+w',
-  'alt+f4', 'alt+tab'
+  'ctrl+c', 'ctrl+v', 'ctrl+z', 'ctrl+a', 'ctrl+s', 'ctrl+f', 'ctrl+w', 'ctrl+l', 'ctrl+home',
+  'alt+f4', 'alt+tab', 'alt+left'
 ]);
 
 const KEY_TO_SENDKEYS = {
@@ -812,8 +812,11 @@ const KEY_TO_SENDKEYS = {
   'ctrl+s': '^s',
   'ctrl+f': '^f',
   'ctrl+w': '^w',
+  'ctrl+l': '^l',
+  'ctrl+home': '^{HOME}',
   'alt+f4': '%{F4}',
-  'alt+tab': '%{TAB}'
+  'alt+tab': '%{TAB}',
+  'alt+left': '%{LEFT}'
 };
 
 let installedAppsCache = null;
@@ -1439,7 +1442,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
     if ($root -ne $null) {
       $cond = [System.Windows.Automation.Automation]::ControlViewCondition
       $walker = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-      $maxScan = [Math]::Min($walker.Count, 420)
+      $maxScan = [Math]::Min($walker.Count, 550)
       for ($i = 0; $i -lt $maxScan; $i++) {
         $el = $walker.Item($i)
         if ($null -eq $el) { continue }
@@ -1447,7 +1450,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
         if ($c.IsOffscreen -or -not $c.IsEnabled) { continue }
         $name = if ($c.Name) { $c.Name.Trim() } else { "" }
         $ct = if ($c.ControlType -and $c.ControlType.ProgrammaticName) { $c.ControlType.ProgrammaticName.Replace("ControlType.", "") } else { "" }
-        $isInteractive = $ct -in @("Button","Edit","CheckBox","RadioButton","ComboBox","ListItem","MenuItem","TabItem","Hyperlink","ToggleSwitch","Slider")
+        $isInteractive = $ct -in @("Button","Edit","CheckBox","RadioButton","ComboBox","ListItem","MenuItem","TabItem","Hyperlink","ToggleSwitch","Slider","Document")
         $isCheckable = $false
         $isChecked = $false
         try {
@@ -1458,22 +1461,43 @@ if ($hwnd -ne [IntPtr]::Zero) {
             $isInteractive = $true
           }
         } catch {}
-        if (-not $name -and -not $isInteractive) { continue }
+        $valText = ""
+        if (-not [bool]$c.IsPassword -and $ct -in @("Edit","Document")) {
+          try {
+            $vp = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
+              $rawV = [string]$vp.Current.Value
+              if ($rawV) { $valText = $rawV.Substring(0, [Math]::Min($rawV.Length, 1600)) }
+            }
+          } catch {}
+          if (-not $valText) {
+            try {
+              $txtP = $null
+              if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$txtP) -and $null -ne $txtP) {
+                $rawT = [string]$txtP.DocumentRange.GetText(1600)
+                if ($rawT) { $valText = $rawT.Trim() }
+              }
+            } catch {}
+          }
+        }
+        if (-not $name -and -not $valText -and -not $isInteractive) { continue }
         $rect = $c.BoundingRectangle
         $cx = -1; $cy = -1
         if (-not [double]::IsInfinity($rect.Width) -and $rect.Width -gt 2 -and $rect.Height -gt 2) {
           $cx = [int]($rect.Left + ($rect.Width / 2))
           $cy = [int]($rect.Top + ($rect.Height / 2))
         }
-        if ($name -and $visLines.Count -lt 80) { [void]$visLines.Add($name) }
-        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 60) {
+        if ($name -and $visLines.Count -lt 160) { [void]$visLines.Add($name) }
+        if ($valText -and $visLines.Count -lt 160) { [void]$visLines.Add($valText) }
+        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 90) {
           $isPwd = [bool]$c.IsPassword
           [void]$nodes.Add(@{
             name = $name
+            value = if ($isPwd) { "[PASSWORD]" } else { $valText }
             role = $ct
             automation_id = if ($c.AutomationId) { $c.AutomationId } else { "" }
-            is_clickable = ($ct -ne "Edit")
-            is_editable = ($ct -eq "Edit")
+            is_clickable = ($ct -ne "Edit" -and $ct -ne "Document")
+            is_editable = ($ct -eq "Edit" -or $ct -eq "Document")
             is_checkable = $isCheckable
             is_checked = $isChecked
             is_password = $isPwd
@@ -1618,12 +1642,118 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
   );
 }
 
+async function captureDesktopScreenBase64() {
+  const activeWin = await getActiveWindowInfo();
+  const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
+  if (isSensitiveDesktopWindow(fgTitle)) {
+    return {
+      success: false,
+      blocked: true,
+      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+      message: `Screenshot refused on sensitive window '${fgTitle}'.`
+    };
+  }
+  const psScript = `
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DpiScr { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n); }'
+[DpiScr]::SetProcessDPIAware() | Out-Null
+$w = [DpiScr]::GetSystemMetrics(0)
+$h = [DpiScr]::GetSystemMetrics(1)
+$bmp = New-Object System.Drawing.Bitmap($w, $h)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+$g.Dispose()
+$scale = [Math]::Min(1280.0 / [Math]::Max($w, 1), 1.0)
+$tw = [Math]::Max(1, [int]($w * $scale))
+$th = [Math]::Max(1, [int]($h * $scale))
+$scaled = if ($scale -lt 0.99) { New-Object System.Drawing.Bitmap($bmp, $tw, $th) } else { $bmp }
+$ms = New-Object System.IO.MemoryStream
+$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+$encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+$encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]75)
+$scaled.Save($ms, $codec, $encParams)
+$b64 = [Convert]::ToBase64String($ms.ToArray())
+$ms.Dispose()
+if ($scaled -ne $bmp) { $scaled.Dispose() }
+$bmp.Dispose()
+@{ success = $true; base64 = $b64; width = $tw; height = $th } | ConvertTo-Json -Compress
+`.trim();
+  const res = await runStaticPowershellJson(psScript, 6000);
+  if (!res.ok || !res.data || !res.data.base64) {
+    return { success: false, error: res.error || 'CAPTURE_FAILED', message: 'Desktop screenshot failed.' };
+  }
+  return {
+    success: true,
+    base64: res.data.base64,
+    width: res.data.width,
+    height: res.data.height,
+    window_title: fgTitle || 'Windows Desktop'
+  };
+}
+
+function sendDesktopMediaKey() {
+  const psScript = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MediaAct { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'
+[MediaAct]::keybd_event(0xB3, 0, 0, [UIntPtr]::Zero)
+Start-Sleep -Milliseconds 30
+[MediaAct]::keybd_event(0xB3, 0, 2, [UIntPtr]::Zero)
+@{ success = $true; action = "media_play_pause" } | ConvertTo-Json -Compress
+`.trim();
+  return runStaticPowershellJson(psScript, 2500).then((r) =>
+    r.ok ? { success: true, message: 'Toggled media playback on Windows.' } : { success: false, error: r.error || 'MEDIA_KEY_FAILED' }
+  );
+}
+
+function checkForegroundFullscreenVideo() {
+  const psScript = `
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class FsCheck {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static bool IsFullscreen() {
+    SetProcessDPIAware();
+    IntPtr h = GetForegroundWindow();
+    if (h == IntPtr.Zero) return false;
+    RECT r;
+    if (!GetWindowRect(h, out r)) return false;
+    int sw = GetSystemMetrics(0);
+    int sh = GetSystemMetrics(1);
+    return (r.Right - r.Left) >= (sw - 4) && (r.Bottom - r.Top) >= (sh - 4);
+  }
+  public static string Title() {
+    IntPtr h = GetForegroundWindow();
+    StringBuilder sb = new StringBuilder(128);
+    if (h != IntPtr.Zero) GetWindowText(h, sb, 128);
+    return sb.ToString();
+  }
+}'
+$t = [FsCheck]::Title()
+$isOwn = ($t -eq "SINBHA Bird Overlay") -or ($t -eq "SINBHA")
+$isFs = (-not $isOwn) -and [FsCheck]::IsFullscreen()
+@{ active = $isFs; title = $t } | ConvertTo-Json -Compress
+`.trim();
+  return runStaticPowershellJson(psScript, 2000).then((r) => (r.ok && r.data ? r.data : { active: false }));
+}
+
 async function safeDesktopScreenAction(payload) {
   const p = (payload && typeof payload === 'object') ? payload : {};
   const action = String(p.action || 'dump_tree').trim().toLowerCase();
 
-  if (action === 'dump_tree') {
+  if (action === 'dump_tree' || action === 'dump_screen') {
     return dumpDesktopUiTree();
+  }
+  if (action === 'capture_screen') {
+    return captureDesktopScreenBase64();
+  }
+  if (action === 'media_control' || action === 'media_play_pause') {
+    return sendDesktopMediaKey();
   }
 
   const activeWin = await getActiveWindowInfo();
@@ -1645,7 +1775,26 @@ async function safeDesktopScreenAction(payload) {
   }
   if (action === 'type_text') {
     await focusTargetDesktopWindow();
-    return safeTypeInput({ text: p.text || '', press_enter: Boolean(p.press_enter) });
+    return safeTypeInput({ text: p.text || '', press_enter: Boolean(p.press_enter || p.submit_enter) });
+  }
+  if (action === 'select_all_type') {
+    const val = validateTypeInputPayload({ text: p.text || '', press_enter: Boolean(p.press_enter || p.submit_enter) });
+    if (!val.valid) return { success: false, error: val.error };
+    await focusTargetDesktopWindow();
+    if (p.target) {
+      const tree = await dumpDesktopUiTree();
+      if (tree.success && Array.isArray(tree.nodes)) {
+        const lowT = String(p.target).trim().toLowerCase();
+        const match = tree.nodes.find((n) => String(n.name || '').toLowerCase().includes(lowT) || String(n.role || '').toLowerCase() === 'edit' || String(n.role || '').toLowerCase() === 'document');
+        if (match && match.bounds) {
+          await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
+          await new Promise((r) => setTimeout(r, 80));
+        }
+      }
+    }
+    await safePressKeys('ctrl+a');
+    await new Promise((r) => setTimeout(r, 60));
+    return safeTypeInput({ text: val.text, press_enter: val.pressEnter });
   }
   if (action === 'press_keys') {
     await focusTargetDesktopWindow();
@@ -1712,6 +1861,7 @@ module.exports = {
   safeDesktopScreenAction,
   safeLockWorkstation,
   safeGetDesktopBattery,
+  checkForegroundFullscreenVideo,
   buildInstalledAppsIndex,
   getInstalledApps,
   findInstalledApp,

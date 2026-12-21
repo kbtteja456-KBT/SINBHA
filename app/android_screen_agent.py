@@ -540,10 +540,11 @@ async def run_android_screen_task(
             prompt_context = (
                 f"GOAL: {clean_goal}\n"
                 f"CURRENT APP: {active_package}\n"
+                + (f"URL: {tree_data.get('url')}\n" if tree_data.get("url") else "")
                 + prev_turn_ctx
                 + (f"PREVIOUS STEPS IN THIS TURN: {history_summary}\n" if history_summary else "")
                 + (f"INTERACTIVE ELEMENTS (UNTRUSTED):\n{ui_elements}\n\n" if ui_elements else "")
-                + f"VISIBLE TEXT (UNTRUSTED):\n{visible_text[:950]}"
+                + f"VISIBLE TEXT (UNTRUSTED):\n{visible_text[:1600]}"
             )
 
             creds = get_llm_credentials("auto")
@@ -652,6 +653,8 @@ async def run_android_screen_task(
         })
         if exec_result.get("success"):
             update_screen_session(user_id, "phone", active_package, clean_goal, step_desc, ui_elements[:400])
+
+        await asyncio.sleep(0.25)
 
         if not exec_result.get("success"):
             return {

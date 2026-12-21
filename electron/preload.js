@@ -19,6 +19,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onHideBird: (callback) => {
     ipcRenderer.on('hide-bird', () => callback());
   },
+  onVideoPlaybackMode: (callback) => {
+    ipcRenderer.on('video-playback-mode', (_event, data) => callback(data));
+  },
+  onScreenAgentState: (callback) => {
+    ipcRenderer.on('screen-agent-state', (_event, state) => callback(state));
+  },
+  triggerEmergencyStop: () => ipcRenderer.invoke('trigger-emergency-stop'),
 
   // Actions from overlay
   markTaskDone: (taskId) => ipcRenderer.invoke('mark-task-done', taskId),
