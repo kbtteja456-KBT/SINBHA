@@ -19,6 +19,9 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.44': [
+      '🛠️ Fixed Windows Electron startup SyntaxError by consolidating duplicate lastDesktopHeartbeatTime declaration in electron/main.js'
+    ],
     '1.4.43': [
       '🖼️ Fixed missing Pillow dependency & screen helper crash so "Read the screen" and "What are you seeing now?" inspect live UI smoothly',
       '⚡ Smart Fallback & Token Savings: pure greetings skip heavy tool schemas (zero 429 overload) and 429 errors now fail over immediately to Groq Key 2 / Gemini / OpenRouter',

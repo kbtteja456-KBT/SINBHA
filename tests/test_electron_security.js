@@ -293,4 +293,19 @@ test('Desktop Screen Action: Validates coordinates and refuses unsafe typing / u
   assert.match(unknownAct.error, /Unsupported desktop_screen_action/i);
 });
 
+test('Electron Main & Renderer JS Syntax + No Duplicate Declarations', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { execFileSync } = require('child_process');
+  const electronDir = path.join(__dirname, '..', 'electron');
+  const jsFiles = fs.readdirSync(electronDir).filter((f) => f.endsWith('.js'));
+  assert.ok(jsFiles.includes('main.js'));
+  for (const file of jsFiles) {
+    execFileSync(process.execPath, ['--check', path.join(electronDir, file)], { stdio: 'pipe' });
+  }
+  const mainSrc = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8');
+  const declCount = mainSrc.split('let lastDesktopHeartbeatTime').length - 1;
+  assert.strictEqual(declCount, 1, 'Expected exactly one declaration of lastDesktopHeartbeatTime in electron/main.js');
+});
+
 

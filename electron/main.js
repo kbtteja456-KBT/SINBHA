@@ -437,7 +437,6 @@ async function ensureDesktopRegistered(cookieHeader) {
   } catch (_) {}
 }
 
-let lastDesktopHeartbeatTime = 0;
 let lastDesktopPendingPollTime = 0;
 let lastSentAppsSignature = '';
 let lastSentAppsTime = 0;
