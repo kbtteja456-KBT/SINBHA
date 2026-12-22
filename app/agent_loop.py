@@ -1298,12 +1298,20 @@ async def run_agent_loop(
                 dev_val = result.get("target_device") or args.get("target_device") or "device"
                 method_val = result.get("route") or result.get("method") or (result.get("result") or {}).get("method") or (result.get("result") or {}).get("route") or "direct"
                 evidence_val = result.get("evidence") or result.get("error") or result.get("message") or ""
+                is_read_only_receipt = (
+                    tool_name in ("inspect_screen", "find_installed_app", "get_device_status")
+                    or (
+                        tool_name == "coding_assistant"
+                        and str(args.get("mode") or "").lower() in ("explain", "explain_problem", "hint", "re_explain", "optimal", "debug")
+                    )
+                )
                 action_receipt = {
                     "status": status_val,
                     "device": dev_val,
                     "route": method_val,
                     "evidence": evidence_val,
                     "tool": tool_name,
+                    "read_only": is_read_only_receipt,
                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "elapsed_ms": int((time.time() - start_time) * 1000),
                 }

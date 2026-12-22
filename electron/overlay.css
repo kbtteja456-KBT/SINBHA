@@ -23,6 +23,10 @@ html, body {
   pointer-events: none;
 }
 
+.overlay-body.quick-chat-active {
+  pointer-events: auto;
+}
+
 .desktop-bird-container {
   position: relative;
   width: 100vw;

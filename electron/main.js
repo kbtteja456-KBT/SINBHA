@@ -191,6 +191,12 @@ function createOverlayWindow() {
 
   overlayWindow.loadFile(path.join(__dirname, 'overlay.html'));
 
+  overlayWindow.on('blur', () => {
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.webContents.send('overlay-blurred');
+    }
+  });
+
   overlayWindow.on('closed', () => {
     overlayWindow = null;
   });
@@ -502,6 +508,24 @@ async function executeDesktopCommandPacket(cmd, devId, cookieHeader) {
         body: JSON.stringify({ command_id: cmdId, device_id: devId, status: 'started', client_timestamp: timeReceived })
       }).catch(() => {});
     }
+  }
+
+  const rawScreenAct = String(payload.action || '').trim().toLowerCase();
+  const isMutatingCommand = (
+    type === 'open_app' ||
+    type === 'open_url' ||
+    type === 'open_settings' ||
+    type === 'type_input' ||
+    type === 'type_text' ||
+    type === 'press_keys' ||
+    (type === 'desktop_screen_action' && !['dump_tree', 'dump_screen', 'capture_screen'].includes(rawScreenAct))
+  );
+  if (isMutatingCommand && overlayWindow && !overlayWindow.isDestroyed()) {
+    try {
+      overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+      overlayWindow.setFocusable(false);
+      overlayWindow.webContents.send('close-quick-chat');
+    } catch (_) {}
   }
 
   let outcome = { success: false };

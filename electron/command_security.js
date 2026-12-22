@@ -1718,51 +1718,103 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
 }
 
 async function captureDesktopScreenBase64() {
-  const activeWin = await getActiveWindowInfo();
-  const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
-  if (isSensitiveDesktopWindow(fgTitle)) {
+  const kwLiterals = DESKTOP_SENSITIVE_WINDOW_KEYWORDS.map((k) => `"${k.replace(/"/g, '')}"`).join(', ');
+  const psScript = `
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class DpiScr {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static string GetTitle(IntPtr h) { if (h == IntPtr.Zero) return ""; StringBuilder sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString().Trim(); }
+  public static bool IsOwn(string t) { return t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What"); }
+  public static bool IsReal(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
+    string t = GetTitle(h);
+    if (string.IsNullOrEmpty(t) || IsOwn(t)) return false;
+    if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false;
+    int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4);
+    if (cloaked != 0) return false;
+    RECT r; if (!GetWindowRect(h, out r)) return false;
+    return (r.Right - r.Left) > 120 && (r.Bottom - r.Top) > 120;
+  }
+  public static string GetActiveTitle() {
+    IntPtr fg = GetForegroundWindow();
+    if (IsReal(fg)) return GetTitle(fg);
+    IntPtr best = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) { if (!IsReal(h)) return true; best = h; return false; }, IntPtr.Zero);
+    return best != IntPtr.Zero ? GetTitle(best) : GetTitle(fg);
+  }
+}'
+[DpiScr]::SetProcessDPIAware() | Out-Null
+$fgTitle = [DpiScr]::GetActiveTitle()
+$lowTitle = if ($fgTitle) { $fgTitle.ToLower().Trim() } else { "" }
+$isEnv = $lowTitle.EndsWith(".env") -or $lowTitle.Contains(" - .env") -or $lowTitle.Contains("\\.env") -or $lowTitle.Contains("/.env")
+$sensKws = @(${kwLiterals})
+$isBlocked = $isEnv
+if (-not $isBlocked) {
+  foreach ($kw in $sensKws) {
+    if ($lowTitle.Contains($kw)) { $isBlocked = $true; break }
+  }
+}
+if ($isBlocked) {
+  @{ success = $false; blocked = $true; window_title = $fgTitle } | ConvertTo-Json -Compress
+} else {
+  $w = [DpiScr]::GetSystemMetrics(0)
+  $h = [DpiScr]::GetSystemMetrics(1)
+  $bmp = New-Object System.Drawing.Bitmap($w, $h)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+  $g.Dispose()
+  $scale = [Math]::Min(1024.0 / [Math]::Max($w, 1), 1.0)
+  $tw = [Math]::Max(1, [int]($w * $scale))
+  $th = [Math]::Max(1, [int]($h * $scale))
+  $scaled = if ($scale -lt 0.99) { New-Object System.Drawing.Bitmap($bmp, $tw, $th) } else { $bmp }
+  $ms = New-Object System.IO.MemoryStream
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+  $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+  $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]68)
+  $scaled.Save($ms, $codec, $encParams)
+  $b64 = [Convert]::ToBase64String($ms.ToArray())
+  $ms.Dispose()
+  if ($scaled -ne $bmp) { $scaled.Dispose() }
+  $bmp.Dispose()
+  @{ success = $true; base64 = $b64; width = $tw; height = $th; window_title = $fgTitle } | ConvertTo-Json -Compress
+}
+`.trim();
+  const res = await runStaticPowershellJson(psScript, 6000);
+  if (!res.ok || !res.data) {
+    return { success: false, error: res.error || 'CAPTURE_FAILED', message: 'Desktop screenshot failed.' };
+  }
+  const winTitle = String(res.data.window_title || '');
+  if (res.data.blocked || isSensitiveDesktopWindow(winTitle)) {
     return {
       success: false,
       blocked: true,
       error: 'NEVER_TOUCH_WINDOW_BLOCKED',
-      message: `Screenshot refused on sensitive window '${fgTitle}'.`
+      message: `Screenshot refused on sensitive window '${winTitle}'.`
     };
   }
-  const psScript = `
-Add-Type -AssemblyName System.Drawing
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class DpiScr { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n); }'
-[DpiScr]::SetProcessDPIAware() | Out-Null
-$w = [DpiScr]::GetSystemMetrics(0)
-$h = [DpiScr]::GetSystemMetrics(1)
-$bmp = New-Object System.Drawing.Bitmap($w, $h)
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
-$g.Dispose()
-$scale = [Math]::Min(1024.0 / [Math]::Max($w, 1), 1.0)
-$tw = [Math]::Max(1, [int]($w * $scale))
-$th = [Math]::Max(1, [int]($h * $scale))
-$scaled = if ($scale -lt 0.99) { New-Object System.Drawing.Bitmap($bmp, $tw, $th) } else { $bmp }
-$ms = New-Object System.IO.MemoryStream
-$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
-$encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-$encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]68)
-$scaled.Save($ms, $codec, $encParams)
-$b64 = [Convert]::ToBase64String($ms.ToArray())
-$ms.Dispose()
-if ($scaled -ne $bmp) { $scaled.Dispose() }
-$bmp.Dispose()
-@{ success = $true; base64 = $b64; width = $tw; height = $th } | ConvertTo-Json -Compress
-`.trim();
-  const res = await runStaticPowershellJson(psScript, 6000);
-  if (!res.ok || !res.data || !res.data.base64) {
-    return { success: false, error: res.error || 'CAPTURE_FAILED', message: 'Desktop screenshot failed.' };
+  if (!res.data.base64) {
+    return { success: false, error: 'CAPTURE_FAILED', message: 'Desktop screenshot failed.' };
   }
   return {
     success: true,
     base64: res.data.base64,
     width: res.data.width,
     height: res.data.height,
-    window_title: fgTitle || 'Windows Desktop'
+    window_title: winTitle || 'Windows Desktop'
   };
 }
 
@@ -1831,31 +1883,30 @@ async function safeDesktopScreenAction(payload) {
     return sendDesktopMediaKey();
   }
 
-  const activeWin = await getActiveWindowInfo();
-  const fgTitle = activeWin && activeWin.title ? activeWin.title : '';
-  if (action !== 'open_app' && action !== 'open_settings' && isSensitiveDesktopWindow(fgTitle)) {
-    return {
-      success: false,
-      blocked: true,
-      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
-      message: `Action '${action}' blocked on sensitive window '${fgTitle}'.`
-    };
-  }
-
   if (action === 'open_app') {
     return safeLaunchDesktopApp(p.package || p.app || p.target || p.text || '');
   }
   if (action === 'open_settings') {
     return safeOpenSettings(p.page || p.target || 'settings');
   }
+
+  // Validate active target window safety + bring target window forward in a single PowerShell call
+  const focusedTitle = await focusTargetDesktopWindow();
+  if (isSensitiveDesktopWindow(focusedTitle)) {
+    return {
+      success: false,
+      blocked: true,
+      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+      message: `Action '${action}' blocked on sensitive window '${focusedTitle}'.`
+    };
+  }
+
   if (action === 'type_text') {
-    await focusTargetDesktopWindow();
     return safeTypeInput({ text: p.text || '', press_enter: Boolean(p.press_enter || p.submit_enter) });
   }
   if (action === 'select_all_type') {
     const val = validateTypeInputPayload({ text: p.text || '', press_enter: Boolean(p.press_enter || p.submit_enter) });
     if (!val.valid) return { success: false, error: val.error };
-    await focusTargetDesktopWindow();
     if (p.target) {
       const tree = await dumpDesktopUiTree();
       if (tree.success && Array.isArray(tree.nodes)) {
@@ -1872,20 +1923,16 @@ async function safeDesktopScreenAction(payload) {
     return safeTypeInput({ text: val.text, press_enter: val.pressEnter });
   }
   if (action === 'press_keys') {
-    await focusTargetDesktopWindow();
     return safePressKeys(p.keys || 'enter');
   }
   if (action === 'scroll' || action === 'scroll_forward' || action === 'scroll_backward') {
-    await focusTargetDesktopWindow();
     const dir = p.direction || (action === 'scroll_backward' ? 'up' : 'down');
     return safeScrollDesktop(dir);
   }
   if (action === 'press_back') {
-    await focusTargetDesktopWindow();
     return safePressKeys('alt+left');
   }
   if (action === 'click_point' || action === 'tap_coordinates') {
-    await focusTargetDesktopWindow();
     return safeClickDesktopPoint(p.x, p.y);
   }
   if (action === 'click_element' || action === 'tap_element') {
@@ -1907,7 +1954,6 @@ async function safeDesktopScreenAction(payload) {
     if (match.is_password) {
       return { success: false, error: 'SECRET_FIELD_REFUSED', message: 'Password field interaction refused.' };
     }
-    await focusTargetDesktopWindow();
     const clickRes = await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
     return {
       ...clickRes,

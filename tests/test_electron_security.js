@@ -324,6 +324,18 @@ test('WinScreen/WinFocus PowerShell blocks have zero inline single-quote breaks 
     assert.ok(s.includes('function hasNativeCommandDaemon()'), `${rel} missing hasNativeCommandDaemon`);
     assert.ok(s.includes('desktop_screen_action') && s.includes('accessibility_action'), `${rel} must guard native screen commands`);
   }
+
+  const ovJs = fs.readFileSync(path.join(__dirname, '..', 'electron', 'overlay.js'), 'utf8');
+  const ovCss = fs.readFileSync(path.join(__dirname, '..', 'electron', 'overlay.css'), 'utf8');
+  const preloadJs = fs.readFileSync(path.join(__dirname, '..', 'electron', 'preload.js'), 'utf8');
+  assert.ok(ovJs.includes('shouldAutoCloseAfterResponse'), 'overlay.js missing shouldAutoCloseAfterResponse');
+  assert.ok(ovJs.includes('onCloseQuickChat') && ovJs.includes('onOverlayBlurred'), 'overlay.js missing outside-click / blur close hooks');
+  assert.ok(ovCss.includes('.overlay-body.quick-chat-active'), 'overlay.css missing quick-chat-active pointer-events rule');
+  assert.ok(preloadJs.includes('onCloseQuickChat') && preloadJs.includes('onOverlayBlurred'), 'preload.js missing overlay close IPC hooks');
+
+  const capRes = await safeDesktopScreenAction({ action: 'capture_screen' });
+  assert.strictEqual(capRes.success, true);
+  assert.ok(capRes.base64 && capRes.base64.length > 1000, 'capture_screen must return valid base64 image');
 });
 
 

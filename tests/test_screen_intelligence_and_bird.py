@@ -729,3 +729,51 @@ class TestScreenIntelligenceAndCodingAssistant:
             )
         assert "Checked devices cleanly" in res.reply
         assert any(tc.get("result") == "malformed_tool_call" for tc in res.tool_calls_log)
+
+    @pytest.mark.asyncio
+    async def test_action_receipt_read_only_flag_for_explain_vs_open_app(self):
+        from app.agent_loop import run_agent_loop
+
+        uid, _ = _setup_verified_user_and_devices()
+        user_devs = [{"device_id": "win_laptop_1", "name": "My Laptop", "platform": "windows", "status": "trusted", "is_online": True}]
+
+        # 1. inspect_screen -> read_only must be True so quick chat stays open to read
+        llm_explain = iter([
+            {"success": True, "message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "tc_exp", "function": {"name": "inspect_screen", "arguments": json.dumps({"question": "what is on my screen", "mode": "what_on_screen"})}}
+            ]}},
+        ])
+        with patch("app.agent_loop._call_llm_with_tools", new=AsyncMock(side_effect=lambda *a, **kw: next(llm_explain))), \
+             patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk", "endpoint": "https://e"}), \
+             patch("app.screen_intelligence.inspect_and_explain_screen", new=AsyncMock(return_value={"success": True, "target_device": "My Laptop", "message": "Chrome is showing LeetCode."})):
+            res_exp = await run_agent_loop(
+                user_id=uid,
+                user_message="what are you seeing now",
+                chat_history=[],
+                remembered_facts=[],
+                user_devices=user_devs,
+                db_module=db,
+            )
+        assert res_exp.action_receipt["tool"] == "inspect_screen"
+        assert res_exp.action_receipt["read_only"] is True
+
+        # 2. open_app -> read_only must be False so quick chat closes to reveal the app
+        from app.agent_tools import default_registry
+        llm_open = iter([
+            {"success": True, "message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "tc_open", "function": {"name": "open_app", "arguments": json.dumps({"name": "notepad", "target_device": "laptop"})}}
+            ]}},
+        ])
+        with patch("app.agent_loop._call_llm_with_tools", new=AsyncMock(side_effect=lambda *a, **kw: next(llm_open))), \
+             patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk", "endpoint": "https://e"}), \
+             patch.object(default_registry.get("open_app"), "handler", new=AsyncMock(return_value={"success": True, "status": "succeeded", "target_device": "My Laptop", "message": "Opened Notepad."})):
+            res_open = await run_agent_loop(
+                user_id=uid,
+                user_message="open notepad",
+                chat_history=[],
+                remembered_facts=[],
+                user_devices=user_devs,
+                db_module=db,
+            )
+        assert res_open.action_receipt["tool"] == "open_app"
+        assert res_open.action_receipt["read_only"] is False

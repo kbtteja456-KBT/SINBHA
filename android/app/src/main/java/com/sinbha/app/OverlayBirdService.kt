@@ -492,7 +492,23 @@ class OverlayBirdService : Service() {
             y = perchY
         }
 
-        val container = FrameLayout(this)
+        val container = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.action == MotionEvent.ACTION_OUTSIDE && isQuickChatOpen && !hasPendingQuickChatCard) {
+                    closeQuickChat()
+                    return true
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }
+        container.setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_OUTSIDE && isQuickChatOpen && !hasPendingQuickChatCard) {
+                closeQuickChat()
+                true
+            } else {
+                false
+            }
+        }
 
         val birdIv = ImageView(this).apply {
             id = View.generateViewId()
@@ -706,7 +722,7 @@ class OverlayBirdService : Service() {
         val tuckedX = computeRestingEdgeX(density, forVideo)
         val perchY = getLeftPerchY(screenHeight, density, forVideo)
         isEdgeTucked = true
-        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        params.flags = (params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
         try {
             rootView?.let { windowManager.updateViewLayout(it, params) }
         } catch (_: Exception) {}
@@ -727,7 +743,7 @@ class OverlayBirdService : Service() {
         isQuickChatOpen = true
         isEdgeTucked = false
         birdImageView?.alpha = 1.0f
-        params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+        params.flags = (params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
         card.visibility = View.VISIBLE
         try {
             rootView?.let { windowManager.updateViewLayout(it, params) }
@@ -777,7 +793,8 @@ class OverlayBirdService : Service() {
                     val reply = res.optString("reply", "").ifBlank {
                         if (prop != null) prop.optString("message", "Please confirm below:") else "Done!"
                     }
-                    val receipt = res.optJSONObject("action_receipt")?.optString("evidence", "") ?: ""
+                    val receiptObj = res.optJSONObject("action_receipt")
+                    val receipt = receiptObj?.optString("evidence", "") ?: ""
                     pendingTv.text = if (receipt.isNotBlank() && receipt != reply) "$reply\n\n✓ $receipt" else reply
                     if (res.optBoolean("task_confirmed", false) || res.has("task_action_performed")) {
                         CoroutineScope(Dispatchers.IO).launch {
@@ -786,6 +803,25 @@ class OverlayBirdService : Service() {
                     }
                     if (prop != null) {
                         renderQuickChatProposalCard(prop)
+                    } else if (receiptObj != null && !receiptObj.optBoolean("read_only", false)) {
+                        val recSt = receiptObj.optString("status", "").lowercase()
+                        val recTool = receiptObj.optString("tool", "").lowercase()
+                        val recRoute = receiptObj.optString("route", "").lowercase()
+                        val actionTools = setOf(
+                            "open_app", "open_url", "open_settings", "type_text", "type_input",
+                            "press_keys", "screen_interact", "screen_task", "android_screen_task",
+                            "coding_assistant", "desktop_screen_action", "accessibility_action",
+                            "scroll_forward", "scroll_backward", "press_back", "press_home",
+                            "media_control", "fast_local_relay", "fast_local_app", "fast_local_url",
+                            "fast_local_settings"
+                        )
+                        if (recSt !in listOf("failed", "blocked", "not_installed") && (recTool in actionTools || recRoute in actionTools)) {
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                if (!hasPendingQuickChatCard && isQuickChatOpen) {
+                                    closeQuickChat()
+                                }
+                            }, 240L)
+                        }
                     }
                 }
                 else -> pendingTv.text = "Error: ${res.optString("error", "Request failed")}"
@@ -1044,7 +1080,23 @@ class OverlayBirdService : Service() {
             y = perchStartY
         }
 
-        val container = FrameLayout(this)
+        val container = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                if (ev.action == MotionEvent.ACTION_OUTSIDE && isQuickChatOpen && !hasPendingQuickChatCard) {
+                    closeQuickChat()
+                    return true
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }
+        container.setOnTouchListener { _, ev ->
+            if (ev.action == MotionEvent.ACTION_OUTSIDE && isQuickChatOpen && !hasPendingQuickChatCard) {
+                closeQuickChat()
+                true
+            } else {
+                false
+            }
+        }
 
         // Bird Sprite View
         val birdIv = ImageView(this).apply {

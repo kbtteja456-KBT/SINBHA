@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onScreenAgentState: (callback) => {
     ipcRenderer.on('screen-agent-state', (_event, state) => callback(state));
   },
+  onCloseQuickChat: (callback) => {
+    ipcRenderer.on('close-quick-chat', () => callback());
+  },
+  onOverlayBlurred: (callback) => {
+    ipcRenderer.on('overlay-blurred', () => callback());
+  },
   triggerEmergencyStop: () => ipcRenderer.invoke('trigger-emergency-stop'),
 
   // Actions from overlay

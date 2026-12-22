@@ -53,6 +53,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let isEdgeTucked = true;
   let isVideoPlaybackMode = false;
   let hasPendingQuickChatCard = false;
+  let isSubmittingQuickChat = false;
 
   let isDraggingBird = false;
   let hasDraggedBird = false;
@@ -109,6 +110,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function tuckToLeftEdge() {
     clearTransparencyTimer();
+    if (document.body) document.body.classList.remove("quick-chat-active");
     if (quickChatPopup) quickChatPopup.style.display = "none";
     if (window.electronAPI && typeof window.electronAPI.setOverlayFocusable === "function") {
       window.electronAPI.setOverlayFocusable(false);
@@ -164,6 +166,7 @@ document.addEventListener("DOMContentLoaded", () => {
     quickChatPopup.style.right = "auto";
 
     quickChatPopup.style.display = "flex";
+    if (document.body) document.body.classList.add("quick-chat-active");
     isMouseOverInteractive = true;
     updateMouseIgnore();
     // NOTE: Quick Chat remains open indefinitely until user explicitly clicks X
@@ -779,11 +782,32 @@ document.addEventListener("DOMContentLoaded", () => {
     qcMessages.scrollTop = qcMessages.scrollHeight;
   }
 
+  const AUTO_CLOSE_ACTION_TOOLS = new Set([
+    "open_app", "open_url", "open_settings", "type_text", "type_input",
+    "press_keys", "screen_interact", "screen_task", "android_screen_task",
+    "coding_assistant", "desktop_screen_action", "accessibility_action",
+    "scroll_forward", "scroll_backward", "press_back", "press_home",
+    "media_control", "fast_local_relay", "fast_local_app", "fast_local_url",
+    "fast_local_settings"
+  ]);
+
+  function shouldAutoCloseAfterResponse(data) {
+    if (!data || data.proposal || hasPendingQuickChatCard) return false;
+    const rec = data.action_receipt;
+    if (!rec || rec.read_only) return false;
+    const st = String(rec.status || "").toLowerCase();
+    if (st === "failed" || st === "blocked" || st === "not_installed") return false;
+    const t = String(rec.tool || "").toLowerCase();
+    const r = String(rec.route || "").toLowerCase();
+    return AUTO_CLOSE_ACTION_TOOLS.has(t) || AUTO_CLOSE_ACTION_TOOLS.has(r);
+  }
+
   async function submitQuickChat(overrideMessage) {
     if (!qcInput || !qcSendBtn) return;
     const msg = (typeof overrideMessage === "string" ? overrideMessage : qcInput.value).trim();
     if (!msg) return;
     hasPendingQuickChatCard = false;
+    isSubmittingQuickChat = true;
     if (typeof overrideMessage !== "string") {
       qcInput.value = "";
     }
@@ -791,6 +815,7 @@ document.addEventListener("DOMContentLoaded", () => {
     qcSendBtn.disabled = true;
     const thinkingEl = appendQuickMsg("Thinking...", "qc-ai");
 
+    let autoClose = false;
     try {
       if (!window.electronAPI || typeof window.electronAPI.sendQuickChat !== "function") {
         if (thinkingEl) thinkingEl.textContent = "Quick chat bridge unavailable.";
@@ -808,6 +833,8 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         if (d.proposal) {
           renderQuickProposalCard(d.proposal);
+        } else if (shouldAutoCloseAfterResponse(d)) {
+          autoClose = true;
         }
       } else {
         if (thinkingEl) thinkingEl.textContent = (res && res.error) ? `Error: ${res.error}` : "Could not reach SINBHA server.";
@@ -815,9 +842,14 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       if (thinkingEl) thinkingEl.textContent = `Error: ${err.message || err}`;
     } finally {
+      isSubmittingQuickChat = false;
       qcSendBtn.disabled = false;
       if (qcMessages) qcMessages.scrollTop = qcMessages.scrollHeight;
-      if (qcInput) qcInput.focus();
+      if (autoClose) {
+        setTimeout(() => closeQuickChat(), 220);
+      } else if (qcInput && quickChatPopup && quickChatPopup.style.display === "flex") {
+        qcInput.focus();
+      }
     }
   }
 
@@ -1008,7 +1040,36 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Quick Chat stays open until user explicitly clicks X (no background outside-click auto-close)
+  // Close Quick Chat when user clicks outside the box or switches focus away (no inactivity timer)
+  document.addEventListener("mousedown", (e) => {
+    if (isDraggingBird || currentTask) return;
+    const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+    if (!isQcOpen) return;
+    const insideCard = quickChatPopup.contains(e.target);
+    const insideBird = birdActor && birdActor.contains(e.target);
+    if (!insideCard && !insideBird) {
+      closeQuickChat();
+    }
+  });
+
+  if (window.electronAPI && typeof window.electronAPI.onCloseQuickChat === "function") {
+    window.electronAPI.onCloseQuickChat(() => {
+      const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+      if (isQcOpen && !hasPendingQuickChatCard) {
+        closeQuickChat();
+      }
+    });
+  }
+
+  if (window.electronAPI && typeof window.electronAPI.onOverlayBlurred === "function") {
+    window.electronAPI.onOverlayBlurred(() => {
+      const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+      if (isQcOpen && !isDraggingBird && !isSubmittingQuickChat) {
+        closeQuickChat();
+      }
+    });
+  }
+
   window.addEventListener("resize", () => {
     perchY = clampPerchY(perchY);
     if (flightWrapper && !currentTask && !isDraggingBird && !isFlyingReverse) {
@@ -1057,6 +1118,12 @@ document.addEventListener("DOMContentLoaded", () => {
       window.electronAPI.onScreenAgentState((state) => {
         const frame = document.getElementById("screenAgentControlFrame");
         const goalEl = document.getElementById("screenAgentGoalText");
+        if (state && state.active) {
+          const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+          if (isQcOpen && !hasPendingQuickChatCard) {
+            closeQuickChat();
+          }
+        }
         if (frame) {
           frame.style.display = (state && state.active) ? "block" : "none";
           if (goalEl && state && state.goal) {
