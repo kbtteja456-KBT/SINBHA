@@ -308,4 +308,22 @@ test('Electron Main & Renderer JS Syntax + No Duplicate Declarations', () => {
   assert.strictEqual(declCount, 1, 'Expected exactly one declaration of lastDesktopHeartbeatTime in electron/main.js');
 });
 
+test('WinScreen/WinFocus PowerShell blocks have zero inline single-quote breaks & WebView guards native commands', async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { safeDesktopScreenAction } = require('../electron/command_security');
+  const secSrc = fs.readFileSync(path.join(__dirname, '..', 'electron', 'command_security.js'), 'utf8');
+  assert.strictEqual(secSrc.includes("sb.Append(' ')"), false, 'Inline single quotes inside Add-Type break PowerShell parsing');
+
+  const dumpRes = await safeDesktopScreenAction({ action: 'dump_tree' });
+  assert.strictEqual(dumpRes.success, true);
+  assert.ok(dumpRes.screen_width > 0);
+
+  for (const rel of ['static/script.js', 'www/script.js']) {
+    const s = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    assert.ok(s.includes('function hasNativeCommandDaemon()'), `${rel} missing hasNativeCommandDaemon`);
+    assert.ok(s.includes('desktop_screen_action') && s.includes('accessibility_action'), `${rel} must guard native screen commands`);
+  }
+});
+
 

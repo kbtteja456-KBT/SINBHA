@@ -703,3 +703,29 @@ class TestScreenIntelligenceAndCodingAssistant:
              patch("app.agent_loop._get_llm_http_client", return_value=fake_client):
             out = await analyze_screen_with_vision("ZmFrZQ==", "Explain this problem", "Google Chrome")
         assert "Longest Substring" in (out or "")
+
+    @pytest.mark.asyncio
+    async def test_agent_loop_null_device_hint_and_nondict_args_guard(self):
+        from app.agent_loop import run_agent_loop
+
+        uid, _ = _setup_verified_user_and_devices()
+        user_devs = [{"device_id": "win_laptop_1", "name": "My Laptop", "platform": "windows", "status": "trusted", "is_online": True}]
+        llm_calls = iter([
+            {"success": True, "message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "tc1", "function": {"name": "list_devices", "arguments": "null"}},
+                {"id": "tc2", "function": {"name": "list_devices", "arguments": json.dumps({"target_device": None})}},
+            ]}},
+            {"success": True, "message": {"role": "assistant", "content": "Checked devices cleanly."}},
+        ])
+        with patch("app.agent_loop._call_llm_with_tools", new=AsyncMock(side_effect=lambda *a, **kw: next(llm_calls))), \
+             patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk", "endpoint": "https://e"}):
+            res = await run_agent_loop(
+                user_id=uid,
+                user_message="list my devices",
+                chat_history=[],
+                remembered_facts=[],
+                user_devices=user_devs,
+                db_module=db,
+            )
+        assert "Checked devices cleanly" in res.reply
+        assert any(tc.get("result") == "malformed_tool_call" for tc in res.tool_calls_log)

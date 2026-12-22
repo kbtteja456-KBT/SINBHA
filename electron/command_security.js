@@ -1419,7 +1419,7 @@ public class WinScreen {
     StringBuilder sb = new StringBuilder(Math.Min(s.Length, maxLen));
     foreach (char ch in s) {
       if (sb.Length >= maxLen) break;
-      if (ch == 13 || ch == 10 || ch == 9) sb.Append(' ');
+      if (ch == 13 || ch == 10 || ch == 9) sb.Append((char)32);
       else if (ch >= 32) sb.Append(ch);
     }
     return sb.ToString().Trim();
@@ -1638,7 +1638,7 @@ public class WinFocus {
     StringBuilder sb = new StringBuilder(Math.Min(s.Length, maxLen));
     foreach (char ch in s) {
       if (sb.Length >= maxLen) break;
-      if (ch == 13 || ch == 10 || ch == 9) sb.Append(' ');
+      if (ch == 13 || ch == 10 || ch == 9) sb.Append((char)32);
       else if (ch >= 32) sb.Append(ch);
     }
     return sb.ToString().Trim();

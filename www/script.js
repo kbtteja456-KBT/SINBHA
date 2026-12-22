@@ -3882,6 +3882,16 @@ document.addEventListener("DOMContentLoaded", () => {
       return "1.4.25";
     }
 
+    function hasNativeCommandDaemon() {
+      if (window.electronAPI && typeof window.electronAPI.launchDesktopApp === "function") {
+        return true;
+      }
+      if (window.Capacitor && window.Capacitor.isPluginAvailable && window.Capacitor.isPluginAvailable("SinbhaNative")) {
+        return true;
+      }
+      return false;
+    }
+
     // Register or handshake this device on server
     async function initDeviceChannel() {
       if (!currentUser) return;
@@ -3914,8 +3924,10 @@ document.addEventListener("DOMContentLoaded", () => {
           updateCurrentDeviceUI(currentDeviceData);
 
           if (currentDeviceData.status === "trusted") {
-            connectDeviceWebSocket(deviceId);
-            pollPendingCommands(deviceId);
+            if (!hasNativeCommandDaemon()) {
+              connectDeviceWebSocket(deviceId);
+              pollPendingCommands(deviceId);
+            }
           } else if (currentDeviceData.status === "pending") {
             if (currentDeviceData.requires_first_device_trust) {
               openFirstDeviceTrustModal();
@@ -4103,10 +4115,10 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
 
-    // Resilient command polling watchdog: runs every 2.5 seconds to guarantee 0-miss execution
+    // Resilient command polling watchdog (web browsers only; native Electron/Android daemons own WS + polling)
     if (!commandPollInterval) {
       commandPollInterval = setInterval(() => {
-        if (currentUser) {
+        if (currentUser && !hasNativeCommandDaemon()) {
           const devId = getOrCreateDeviceId();
           pollPendingCommands(devId);
           if (!deviceWs || deviceWs.readyState === WebSocket.CLOSED) {
@@ -4223,6 +4235,11 @@ document.addEventListener("DOMContentLoaded", () => {
     function handleIncomingDeviceMessage(msg) {
       if (!msg) return;
       const rawType = msg.type || msg.command_type;
+      const effectiveType = rawType === "remote_command" ? (msg.command_type || rawType) : rawType;
+      // Never intercept native-only screen/accessibility/system commands in WebView JS
+      if (["desktop_screen_action", "accessibility_action", "android_screen_task", "screen_task", "open_settings", "lock_workstation", "get_device_status"].includes(effectiveType)) {
+        return;
+      }
       const isCommand = rawType === "remote_command" || Boolean(msg.command_type) ||
         ["open_app", "open_url", "open_link", "find_installed_app", "type_text", "type_input", "press_keys", "send_note", "ring_phone", "sync_tasks", "system_control", "get_battery"].includes(rawType);
 
@@ -4326,6 +4343,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const type = cmd.command_type || cmd.type;
       const payload = cmd.payload || {};
       const sender = cmd.sender_name || "Paired Device";
+
+      // Defense-in-depth: never fake-ACK native-only commands from WebView JS
+      if (["desktop_screen_action", "accessibility_action", "android_screen_task", "screen_task", "open_settings", "lock_workstation", "get_device_status"].includes(type)) {
+        return;
+      }
 
       try {
         if (type === "open_app") {

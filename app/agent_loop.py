@@ -1074,6 +1074,9 @@ async def run_agent_loop(
             malformed_syntax = False
             try:
                 args = json.loads(raw_args_str) if isinstance(raw_args_str, str) else raw_args_str
+                if not isinstance(args, dict):
+                    malformed_syntax = True
+                    args = {}
             except (json.JSONDecodeError, TypeError) as e:
                 malformed_syntax = True
                 args = {}
@@ -1112,11 +1115,11 @@ async def run_agent_loop(
                 continue
 
             # Check if target device has "Allow without asking" enabled
-            target_device_hint = args.get("target_device", "laptop")
+            target_device_hint = str(args.get("target_device") or "laptop")
             target_dev = None
             if user_devices:
                 for d in user_devices:
-                    if target_device_hint.lower() in d.get("name", "").lower() or target_device_hint.lower() in d.get("platform", "").lower():
+                    if target_device_hint.lower() in (d.get("name") or "").lower() or target_device_hint.lower() in (d.get("platform") or "").lower():
                         target_dev = d
                         break
                 if not target_dev and len(user_devices) == 1:

@@ -185,7 +185,7 @@ async def _dispatch_device_ui_action(
     payload: dict,
     timeout: float = 9.0,
 ) -> dict:
-    cmd_id = f"cmd_si_{int(time.time() * 1000)}_{hash(str(payload)) % 10000}"
+    cmd_id = f"cmd_si_{int(time.time() * 1000)}_{abs(hash(str(payload))) % 10000}"
     relay_res = await relay_manager.relay_command(
         user_id,
         {
@@ -630,7 +630,7 @@ async def observe_live_screen(
         msg = tree_data.get("message") or tree_data.get("guidance") or "Could not read screen."
         is_blocked = tree_data.get("blocked") or "NEVER_TOUCH" in err_code or "ROOT_NODE_NULL" in err_code or "protected" in msg.lower()
         if not is_blocked and vision_question:
-            cap = await _dispatch_device_ui_action(user_id, dev_info, relay_manager, {"action": "capture_screen"}, timeout=8.0)
+            cap = await _dispatch_device_ui_action(user_id, dev_info, relay_manager, {"action": "capture_screen"}, timeout=12.0)
             if cap.get("success") and cap.get("base64"):
                 win_title = str(cap.get("window_title") or tree_data.get("window_title") or "Active Screen")
                 v_txt = await analyze_screen_with_vision(cap["base64"], vision_question, win_title)
@@ -686,7 +686,7 @@ async def observe_live_screen(
     ephemeral_b64 = None
 
     if (structured["needs_vision"] or structured["is_sparse"] or include_ephemeral_b64) and vision_question:
-        cap = await _dispatch_device_ui_action(user_id, dev_info, relay_manager, {"action": "capture_screen"}, timeout=8.0)
+        cap = await _dispatch_device_ui_action(user_id, dev_info, relay_manager, {"action": "capture_screen"}, timeout=12.0)
         if cap.get("success") and cap.get("base64"):
             if structured["needs_vision"] or structured["is_sparse"]:
                 vision_summary = await analyze_screen_with_vision(cap["base64"], vision_question, structured["app_or_window"])
