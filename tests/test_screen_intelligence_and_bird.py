@@ -777,3 +777,35 @@ class TestScreenIntelligenceAndCodingAssistant:
             )
         assert res_open.action_receipt["tool"] == "open_app"
         assert res_open.action_receipt["read_only"] is False
+
+    @pytest.mark.asyncio
+    async def test_navigation_goal_recognizes_page_opened_and_skips_redundant_capture(self):
+        from app.screen_intelligence import run_general_screen_task, invalidate_screen_cache
+
+        uid, _ = _setup_verified_user_and_devices()
+        invalidate_screen_cache(uid)
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+
+        rich_nodes = [{"name": "Problems", "role": "Button", "is_clickable": True, "bounds": {"center_x": 164, "center_y": 211}}] + [
+            {"name": f"Item {i}", "role": "Button", "is_clickable": True, "bounds": {"center_x": 200, "center_y": 200 + i}} for i in range(10)
+        ]
+
+        # Exact 3 calls expected: initial dump_tree (>5 nodes, no capture_screen!), click Problems, verify dump_tree showing Problems - LeetCode
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                {"status": "succeeded", "result": {"success": True, "window_title": "Explore - LeetCode - Google Chrome", "visible_text": "Explore Problems Contest Discuss Interview", "nodes": rich_nodes}},
+                {"status": "succeeded", "result": {"success": True, "x": 164, "y": 211, "target": "Problems"}},
+                {"status": "succeeded", "result": {"success": True, "window_title": "Problems - LeetCode - Google Chrome", "visible_text": "1. Two Sum 2. Add Two Numbers 3. Longest Substring", "nodes": rich_nodes}},
+            ]
+        )
+
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(return_value='{"action": "click_element", "target": "Problems"}')):
+            res = await run_general_screen_task(uid, "open problems in that", "laptop", mock_relay, db_module=db)
+
+        assert res["success"] is True
+        assert len(res["step_log"]) == 1
+        assert "Problems - LeetCode" in res["message"]
+        # Confirm ZERO wasted capture_screen calls when UIA nodes (>5) already succeeded
+        assert mock_relay.wait_for_command_completion.call_count == 3

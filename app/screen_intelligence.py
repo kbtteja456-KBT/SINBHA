@@ -546,7 +546,7 @@ async def call_vision_action_model(
         f"GOAL: {goal}\n"
         f"SCREEN SIZE: {sw}x{sh} (image shown is scaled to max 1280px wide, so give pixel x in [0..{sw}] and y in [0..{sh}]).\n"
         + (f"STEPS SO FAR: {hist_str}\n" if hist_str else "")
-        + "Output ONLY one JSON object choosing the single best atomic next action:\n"
+        + "Rules: If the requested page/target is ALREADY visible, output {\"action\": \"finished\", \"summary\": \"...\"} immediately; never repeat the same click. Output ONLY one JSON object:\n"
         "- {\"action\": \"click_point\", \"x\": <int>, \"y\": <int>, \"target\": \"<label>\"}\n"
         "- {\"action\": \"type_text\", \"text\": \"<text>\", \"press_enter\": true}\n"
         "- {\"action\": \"press_keys\", \"keys\": \"<enter|tab|ctrl+l|ctrl+f|escape>\"}\n"
@@ -685,10 +685,13 @@ async def observe_live_screen(
     vision_summary = None
     ephemeral_b64 = None
 
-    if (structured["needs_vision"] or structured["is_sparse"] or include_ephemeral_b64) and vision_question:
+    need_ephem = structured["needs_vision"] or structured["is_sparse"] or (
+        include_ephemeral_b64 and len(tree_data.get("nodes") or []) <= 5
+    )
+    if need_ephem and (vision_question or include_ephemeral_b64):
         cap = await _dispatch_device_ui_action(user_id, dev_info, relay_manager, {"action": "capture_screen"}, timeout=12.0)
         if cap.get("success") and cap.get("base64"):
-            if structured["needs_vision"] or structured["is_sparse"]:
+            if (structured["needs_vision"] or structured["is_sparse"]) and vision_question:
                 vision_summary = await analyze_screen_with_vision(cap["base64"], vision_question, structured["app_or_window"])
             if include_ephemeral_b64:
                 ephemeral_b64 = cap["base64"]
@@ -1337,6 +1340,49 @@ async def run_coding_assistant(
 # Tool 3 Logic: General-Purpose Multi-Step Execution (OBSERVE->PLAN->ACT->VERIFY->REPLAN)
 # ---------------------------------------------------------------------------
 
+def _extract_nav_target_phrase(goal_lower: str) -> str:
+    """Extracts the plain navigation destination phrase from goals like 'open problems in that'."""
+    text = " ".join((goal_lower or "").replace(".", " ").replace("!", " ").replace("?", " ").split())
+    if any(sep in f" {text} " for sep in (" and ", " then ", " after ")):
+        return ""
+    prefixes = ("open the ", "open ", "go to the ", "go to ", "navigate to ", "show me ", "show ")
+    matched_prefix = ""
+    for pref in prefixes:
+        if text.startswith(pref):
+            matched_prefix = pref
+            break
+    if not matched_prefix:
+        return ""
+    rest = text[len(matched_prefix):].strip()
+    suffixes = (
+        " page in that", " section in that", " tab in that",
+        " in that", " in it", " on that", " inside that", " inside it",
+        " in chrome", " on chrome", " in browser", " on my laptop", " on laptop",
+        " on my phone", " on phone", " page", " tab", " section",
+    )
+    changed = True
+    while changed and rest:
+        changed = False
+        for suf in suffixes:
+            if rest.endswith(suf):
+                rest = rest[: -len(suf)].strip()
+                changed = True
+    if rest in ("", "it", "that", "this", "one"):
+        return ""
+    return rest
+
+
+def _screen_matches_nav_target(nav_target: str, app_or_window: str, url: str) -> bool:
+    """Returns True if the active window title or URL clearly matches the requested sub-page/section."""
+    if not nav_target:
+        return False
+    hay = f"{app_or_window or ''} {url or ''}".lower()
+    if nav_target in hay:
+        return True
+    tokens = [t for t in nav_target.split() if len(t) >= 3]
+    return bool(tokens) and all(t in hay for t in tokens)
+
+
 async def run_general_screen_task(
     user_id: int,
     goal: str,
@@ -1378,11 +1424,17 @@ async def run_general_screen_task(
                     "message": "Stopped immediately by Emergency STOP / Cancel.",
                 }
 
-            # 1. OBSERVE (reuse verified post-action snapshot from previous step to eliminate duplicate UI captures)
+            # 1. OBSERVE (dump_tree first; capture screenshot only when UIA nodes <= 5)
             if latest_verified_snap is not None and latest_verified_snap.get("success"):
                 snap = latest_verified_snap
                 latest_verified_snap = None
             else:
+                snap = await observe_live_screen(
+                    user_id, dev_res, relay_manager, allow_cache=False, vision_question=None, include_ephemeral_b64=False
+                )
+                timings["observe_ms"] += snap.get("observe_ms", 0)
+            if not snap.get("success"):
+                # Retry once with full vision capture if UIA failed unexpectedly on desktop
                 snap = await observe_live_screen(
                     user_id, dev_res, relay_manager, allow_cache=False, vision_question=goal, include_ephemeral_b64=(not dev_res["is_phone"])
                 )
@@ -1398,13 +1450,34 @@ async def run_general_screen_task(
 
             struct = snap["structured"]
             before_sig = snap["signature"]
+            nav_target = _extract_nav_target_phrase(goal.lower())
+
+            # Early completion check: on single-step navigation goals, if the target page is ALREADY open, finish immediately
+            if step == 1 and nav_target and _screen_matches_nav_target(nav_target, struct.get("app_or_window", ""), struct.get("url", "")):
+                timings["total_ms"] = int((time.time() - t0) * 1000)
+                msg = f"'{nav_target}' is already open on {dev_res['device_name']} ({struct['app_or_window']})."
+                update_screen_session(user_id, dev_res["device_kind"], struct["app_or_window"], goal, msg)
+                return {
+                    "success": True,
+                    "status": "succeeded",
+                    "target_device": dev_res["device_name"],
+                    "device_kind": dev_res["device_kind"],
+                    "step_log": step_history,
+                    "latency": timings,
+                    "message": msg,
+                }
 
             # 2. PLAN next atomic step
             t_plan = time.time()
             raw_nodes = (snap.get("raw_tree") or {}).get("nodes") or []
             used_vision_grounding = False
-            if (not dev_res["is_phone"]) and len(raw_nodes) <= 5 and snap.get("_ephemeral_b64"):
-                v_reply = await call_vision_action_model(goal, snap["_ephemeral_b64"], snap.get("raw_tree") or {}, step_history)
+            ephem_b64 = snap.get("_ephemeral_b64")
+            if (not dev_res["is_phone"]) and (len(raw_nodes) <= 5 or struct["is_sparse"]) and not ephem_b64:
+                cap = await _dispatch_device_ui_action(user_id, dev_res, relay_manager, {"action": "capture_screen"}, timeout=12.0)
+                if cap.get("success") and cap.get("base64"):
+                    ephem_b64 = cap["base64"]
+            if (not dev_res["is_phone"]) and len(raw_nodes) <= 5 and ephem_b64:
+                v_reply = await call_vision_action_model(goal, ephem_b64, snap.get("raw_tree") or {}, step_history)
                 if v_reply:
                     model_reply = v_reply
                     used_vision_grounding = True
@@ -1430,6 +1503,21 @@ async def run_general_screen_task(
 
             chosen = parse_action_from_llm(model_reply)
             act_type = (chosen.get("action") or "finished").lower()
+            chosen_target_val = str(chosen.get("target") or chosen.get("text") or chosen.get("package") or "").strip()
+
+            # Duplicate-click loop prevention: never click the exact same element repeatedly if page didn't need it
+            if (
+                step_history
+                and act_type in ("click_element", "tap_element", "click_point", "tap_coordinates")
+                and chosen_target_val
+                and step_history[-1].get("action") == act_type
+                and step_history[-1].get("target", "").lower() == chosen_target_val.lower()
+            ):
+                act_type = "finished"
+                chosen["summary"] = (
+                    f"Opened '{chosen_target_val}' on {dev_res['device_name']} (currently showing '{struct['app_or_window']}')."
+                )
+
             if act_type == "_error":
                 return {"success": False, "status": "model_error", "message": chosen.get("message") or "Could not plan next step.", "step_log": step_history}
 
@@ -1491,20 +1579,23 @@ async def run_general_screen_task(
                 }
 
             # 4. VERIFY screen changed / action took effect
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.32)
             t_ver = time.time()
             after_snap = await observe_live_screen(
                 user_id,
                 dev_res,
                 relay_manager,
                 allow_cache=False,
-                vision_question=(goal if not dev_res["is_phone"] else None),
-                include_ephemeral_b64=(not dev_res["is_phone"]),
+                vision_question=None,
+                include_ephemeral_b64=False,
             )
             timings["verify_ms"] += int((time.time() - t_ver) * 1000)
             latest_verified_snap = after_snap if after_snap.get("success") else None
             after_sig = after_snap.get("signature") if after_snap.get("success") else before_sig
-            changed = (after_sig != before_sig)
+            after_struct = after_snap.get("structured") if after_snap.get("success") else {}
+            after_app = after_struct.get("app_or_window", "") or struct["app_or_window"]
+            after_url = after_struct.get("url", "")
+            changed = (after_sig != before_sig) or (after_app.lower() != struct["app_or_window"].lower())
             ver_msg = "screen updated" if changed else "unchanged screen state"
 
             step_history.append({
@@ -1514,7 +1605,24 @@ async def run_general_screen_task(
                 "verified_changed": changed,
                 "verified_msg": ver_msg,
             })
-            update_screen_session(user_id, dev_res["device_kind"], struct["app_or_window"], goal, f"{act_type}: {ver_msg}")
+            update_screen_session(user_id, dev_res["device_kind"], after_app, goal, f"{act_type}: {ver_msg}")
+
+            # Verify navigation completion cleanly once destination window/URL reflects target page
+            if (
+                nav_target
+                and act_type in ("click_element", "tap_element", "click_point", "tap_coordinates", "open_app", "press_keys")
+                and _screen_matches_nav_target(nav_target, after_app, after_url)
+            ):
+                timings["total_ms"] = int((time.time() - t0) * 1000)
+                return {
+                    "success": True,
+                    "status": "succeeded",
+                    "target_device": dev_res["device_name"],
+                    "device_kind": dev_res["device_kind"],
+                    "step_log": step_history,
+                    "latency": timings,
+                    "message": f"Opened '{chosen_target_val or nav_target}' on {dev_res['device_name']} — now showing '{after_app}'.",
+                }
 
         return {
             "success": False,

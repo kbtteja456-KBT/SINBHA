@@ -5,7 +5,7 @@
 // waking-up recovery screen, and background reminder notifications.
 // ========================================================
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, screen, session, shell, dialog, Notification } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, screen, session, shell, dialog, Notification, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -34,6 +34,9 @@ let isQuitting = false;
 let remindersPaused = false;
 let doNotDisturb = false;
 let isBirdShowingOnOverlay = false;
+let isOverlayQuickChatOpen = false;
+let birdHitbox = { x: 0, y: 110, width: 105, height: 196 };
+let overlayHoverHitActive = false;
 let authNotificationShown = false;
 const localSnoozeTimers = new Map();
 
@@ -227,6 +230,17 @@ function updateTrayMenu() {
       label: `🐘 Open SINBHA (v${app.getVersion()})`,
       click: () => showMainWindow()
     },
+    {
+      label: '💬 Open Quick Text Bird (Ctrl+Alt+B)',
+      click: () => {
+        if (!overlayWindow || overlayWindow.isDestroyed()) createOverlayWindow();
+        if (overlayWindow && !overlayWindow.isDestroyed()) {
+          overlayWindow.showInactive();
+          overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+          overlayWindow.webContents.send('open-quick-chat');
+        }
+      }
+    },
     { type: 'separator' },
     {
       label: remindersPaused ? '▶ Resume Reminders' : '⏸ Pause Reminders',
@@ -256,6 +270,7 @@ function updateTrayMenu() {
           openAtLogin: menuItem.checked,
           path: process.execPath
         });
+        updateAutoStartState(menuItem.checked);
         updateTrayMenu();
       }
     },
@@ -977,13 +992,28 @@ function setupIpcHandlers() {
 
   // Toggle overlay focusable so Quick-Chat input can receive keyboard typing cleanly
   ipcMain.handle('set-overlay-focusable', (_event, focusable) => {
+    isOverlayQuickChatOpen = Boolean(focusable);
     if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.setAlwaysOnTop(true, 'screen-saver');
       overlayWindow.setFocusable(Boolean(focusable));
       if (focusable) {
+        overlayWindow.show();
+        overlayWindow.moveTop();
         overlayWindow.focus();
       }
     }
     return true;
+  });
+
+  ipcMain.on('report-bird-hitbox', (_event, rect) => {
+    if (rect && typeof rect === 'object') {
+      birdHitbox = {
+        x: Math.round(Number(rect.x) || 0),
+        y: Math.round(Number(rect.y) || 0),
+        width: Math.max(40, Math.round(Number(rect.width) || 110)),
+        height: Math.max(40, Math.round(Number(rect.height) || 196)),
+      };
+    }
   });
 
   // Send a quick chat message directly from the left-edge perched bird overlay
@@ -1170,6 +1200,7 @@ function setupIpcHandlers() {
       localSnoozeTimers.delete(taskId);
       if (remindersPaused || doNotDisturb) return;
       isBirdShowingOnOverlay = true;
+      if (!overlayWindow || overlayWindow.isDestroyed()) createOverlayWindow();
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         overlayWindow.webContents.send('show-bird', {
           task: { id: taskId, title: taskTitle || 'Snoozed Task' },
@@ -1234,6 +1265,7 @@ function setupIpcHandlers() {
       openAtLogin: enabled,
       path: process.execPath
     });
+    updateAutoStartState(Boolean(enabled));
     updateTrayMenu();
     return { startWithWindows: enabled };
   });
@@ -1349,6 +1381,36 @@ function setupIpcHandlers() {
   });
 }
 
+function updateAutoStartState(enabled) {
+  try {
+    const configPath = path.join(app.getPath('userData'), 'sinbha_state.json');
+    let state = {};
+    if (fs.existsSync(configPath)) {
+      try { state = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch (_) {}
+    }
+    state.userSetAutoStart = true;
+    state.autoStartEnabled = Boolean(enabled);
+    fs.writeFileSync(configPath, JSON.stringify(state, null, 2));
+  } catch (_) {}
+}
+
+function ensureAutoStartInitialized() {
+  if (!app.isPackaged) return;
+  try {
+    const configPath = path.join(app.getPath('userData'), 'sinbha_state.json');
+    let state = {};
+    if (fs.existsSync(configPath)) {
+      try { state = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch (_) {}
+    }
+    if (!state.userSetAutoStart) {
+      app.setLoginItemSettings({ openAtLogin: true, path: process.execPath });
+      state.userSetAutoStart = true;
+      state.autoStartEnabled = true;
+      fs.writeFileSync(configPath, JSON.stringify(state, null, 2));
+    }
+  } catch (_) {}
+}
+
 // ----------------- App Lifecycle -----------------
 const gotTheLock = app.requestSingleInstanceLock();
 
@@ -1364,6 +1426,44 @@ if (!gotTheLock) {
     createMainWindow();
     createOverlayWindow();
     createTray();
+    ensureAutoStartInitialized();
+
+    try {
+      globalShortcut.register('CommandOrControl+Alt+B', () => {
+        if (!overlayWindow || overlayWindow.isDestroyed()) createOverlayWindow();
+        if (overlayWindow && !overlayWindow.isDestroyed()) {
+          overlayWindow.showInactive();
+          overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+          overlayWindow.webContents.send('open-quick-chat');
+        }
+      });
+    } catch (_) {}
+
+    // Zero-shell native cursor hit-test helper (60ms, <0.05ms CPU): ensures clicking the edge bird
+    // never misses due to asynchronous Chromium mouseenter/click-through transitions.
+    setInterval(() => {
+      if (!overlayWindow || overlayWindow.isDestroyed() || isOverlayQuickChatOpen || isBirdShowingOnOverlay) return;
+      try {
+        const pt = screen.getCursorScreenPoint();
+        const bounds = overlayWindow.getBounds();
+        const rx = pt.x - bounds.x;
+        const ry = pt.y - bounds.y;
+        const inBird = (
+          rx >= Math.max(0, birdHitbox.x) &&
+          rx <= (birdHitbox.x + birdHitbox.width) &&
+          ry >= Math.max(0, birdHitbox.y) &&
+          ry <= (birdHitbox.y + birdHitbox.height)
+        );
+        if (inBird !== overlayHoverHitActive) {
+          overlayHoverHitActive = inBird;
+          if (inBird) {
+            overlayWindow.setIgnoreMouseEvents(false);
+          } else {
+            overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+          }
+        }
+      } catch (_) {}
+    }, 60);
 
     // Catch-up check on startup & responsive 15s polling so 1-minute reminders fire right on time
     setTimeout(checkDueRemindersLoop, 3000);
@@ -1374,10 +1474,14 @@ if (!gotTheLock) {
     setTimeout(checkPendingDesktopCommandsLoop, 1000);
     setInterval(checkPendingDesktopCommandsLoop, 1000);
 
-    // Fullscreen/video edge-adjustment watcher (low frequency, no focus steal)
+    // 24/7 overlay health + Z-order keepalive + fullscreen/video edge watcher (no focus steal)
     setInterval(async () => {
+      if (!overlayWindow || overlayWindow.isDestroyed()) {
+        createOverlayWindow();
+      }
       if (!overlayWindow || overlayWindow.isDestroyed()) return;
       try {
+        overlayWindow.setAlwaysOnTop(true, 'screen-saver');
         const fsInfo = await checkForegroundFullscreenVideo();
         if (fsInfo && typeof fsInfo.active === 'boolean') {
           overlayWindow.webContents.send('video-playback-mode', {
@@ -1400,6 +1504,10 @@ if (!gotTheLock) {
         createOverlayWindow();
       }
     });
+  });
+
+  app.on('will-quit', () => {
+    try { globalShortcut.unregisterAll(); } catch (_) {}
   });
 
   app.on('before-quit', () => {

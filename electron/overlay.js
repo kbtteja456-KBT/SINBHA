@@ -54,6 +54,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let isVideoPlaybackMode = false;
   let hasPendingQuickChatCard = false;
   let isSubmittingQuickChat = false;
+  let lastQuickChatOpenAt = 0;
 
   let isDraggingBird = false;
   let hasDraggedBird = false;
@@ -134,7 +135,17 @@ document.addEventListener("DOMContentLoaded", () => {
       isMouseOverInteractive = false;
     }
     updateMouseIgnore();
+    syncBirdHitbox();
     scheduleTransparencyTimerAfterClose();
+  }
+
+  function syncBirdHitbox(customX, customY) {
+    if (!window.electronAPI || typeof window.electronAPI.reportBirdHitbox !== "function") return;
+    const x = typeof customX === "number" ? customX : getRestingEdgeX();
+    const y = typeof customY === "number" ? customY : perchY;
+    const w = currentTask ? 250 : 136;
+    const h = currentTask ? 290 : 196;
+    window.electronAPI.reportBirdHitbox({ x, y, width: w, height: h });
   }
 
   function closeQuickChat() {
@@ -144,6 +155,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function openQuickChat() {
     if (!quickChatPopup) return;
+    lastQuickChatOpenAt = Date.now();
     if (actionPopup) actionPopup.style.display = "none";
     // Immediately cancel any pending transparency timer and restore normal full opacity
     clearTransparencyTimer();
@@ -216,7 +228,17 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  // Dynamically position the popup nicely next to wherever the bird lands or is dragged
+  // Keep mouse hit-testing responsive across child nodes without relying on single-shot mouseenter
+  document.addEventListener("mousemove", (e) => {
+    if (isDraggingBird) return;
+    const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
+    if (isQcOpen) return;
+    const overInteractive = Boolean(e.target && typeof e.target.closest === "function" && e.target.closest(".interactive-area"));
+    if (overInteractive !== isMouseOverInteractive) {
+      isMouseOverInteractive = overInteractive;
+      updateMouseIgnore();
+    }
+  });
   function repositionPopup(birdX, birdY) {
     if (!actionPopup) return;
     const popupWidth = 320;
@@ -893,7 +915,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const dx = e.clientX - mouseStartX;
     const dy = e.clientY - mouseStartY;
 
-    if (Math.hypot(dx, dy) > 5) {
+    if (Math.hypot(dx, dy) > 14) {
       hasDraggedBird = true;
 
       // Cancel resting animation while actively dragging
@@ -914,6 +936,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       if (!currentTask) {
         perchY = clampPerchY(clampedY);
+        syncBirdHitbox(clampedX, clampedY);
         if (quickChatPopup && quickChatPopup.style.display === "flex") {
           const qcLeft = Math.min(window.innerWidth - 356, Math.max(16, clampedX + 146));
           quickChatPopup.style.left = `${qcLeft}px`;
@@ -1043,6 +1066,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Close Quick Chat when user clicks outside the box or switches focus away (no inactivity timer)
   document.addEventListener("mousedown", (e) => {
     if (isDraggingBird || currentTask) return;
+    if (Date.now() - lastQuickChatOpenAt < 250) return;
     const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
     if (!isQcOpen) return;
     const insideCard = quickChatPopup.contains(e.target);
@@ -1051,6 +1075,14 @@ document.addEventListener("DOMContentLoaded", () => {
       closeQuickChat();
     }
   });
+
+  if (window.electronAPI && typeof window.electronAPI.onOpenQuickChat === "function") {
+    window.electronAPI.onOpenQuickChat(() => {
+      if (!currentTask) {
+        openQuickChat();
+      }
+    });
+  }
 
   if (window.electronAPI && typeof window.electronAPI.onCloseQuickChat === "function") {
     window.electronAPI.onCloseQuickChat(() => {
@@ -1063,6 +1095,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (window.electronAPI && typeof window.electronAPI.onOverlayBlurred === "function") {
     window.electronAPI.onOverlayBlurred(() => {
+      if (Date.now() - lastQuickChatOpenAt < 550) return;
       const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
       if (isQcOpen && !isDraggingBird && !isSubmittingQuickChat) {
         closeQuickChat();
@@ -1076,6 +1109,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const isQcOpen = quickChatPopup && quickChatPopup.style.display === "flex";
       flightWrapper.style.left = `${isQcOpen ? LEFT_POPPED_X : getRestingEdgeX()}px`;
       flightWrapper.style.top = `${perchY}px`;
+      syncBirdHitbox();
     }
   });
 

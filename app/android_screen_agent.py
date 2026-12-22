@@ -291,9 +291,10 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             "- finished: summary=\"<concise explanation of what was found, opened, or changed on Windows>\"\n"
             "Rules: 1) Continue seamlessly from CURRENT WINDOW if the user already opened an app in the previous turn; "
             "do NOT re-open the same app unless needed. "
-            "2) Click an [INPUT] box (like 'Find a setting') BEFORE typing if not focused, or type_text with press_enter=true. "
-            "3) Look at [TOGGLE ON] / [TOGGLE OFF]: only click if the toggle needs changing, then call finished! "
-            "4) Output ONLY a single JSON object like {\"action\": \"click_element\", \"target\": \"Bluetooth & devices\"}."
+            "2) FIRST inspect CURRENT WINDOW, URL, and VISIBLE TEXT: if the requested page, section, or tab is ALREADY open/visible (e.g. goal says 'open problems' and window title is already 'Problems - LeetCode'), IMMEDIATELY output finished! NEVER re-click the exact same button/link listed in STEPS SO FAR. "
+            "3) Click an [INPUT] box (like 'Find a setting') BEFORE typing if not focused, or type_text with press_enter=true. "
+            "4) Look at [TOGGLE ON] / [TOGGLE OFF]: only click if the toggle needs changing, then call finished! "
+            "5) Output ONLY a single JSON object like {\"action\": \"click_element\", \"target\": \"Bluetooth & devices\"}."
         )
     else:
         sys_msg = (
@@ -310,9 +311,10 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             "- press_home\n"
             "- finished: summary=\"<short factual explanation of what was found, tapped, or toggled on screen>\"\n"
             "Rules: 1) If target app is ALREADY in CURRENT APP / PREVIOUS TURN, stay on the current screen—do NOT call open_app to reopen it. "
-            "2) In Settings, tap 'Search settings' first (if visible) before calling type_text; after typing a search query, tap the matching result row (e.g. 'Bluetooth'). "
-            "3) Respect [TOGGLE ON] / [TOGGLE OFF]: to turn a toggle ON when it shows [TOGGLE OFF], tap it once and verify it becomes [TOGGLE ON], then call finished. "
-            "4) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search settings\"}."
+            "2) FIRST inspect CURRENT APP and VISIBLE TEXT: if the requested page or section is ALREADY open, IMMEDIATELY output finished! NEVER re-tap the exact same element already listed in STEPS SO FAR. "
+            "3) In Settings, tap 'Search settings' first (if visible) before calling type_text; after typing a search query, tap the matching result row (e.g. 'Bluetooth'). "
+            "4) Respect [TOGGLE ON] / [TOGGLE OFF]: to turn a toggle ON when it shows [TOGGLE OFF], tap it once and verify it becomes [TOGGLE ON], then call finished. "
+            "5) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search settings\"}."
         )
 
     client = _get_llm_http_client()

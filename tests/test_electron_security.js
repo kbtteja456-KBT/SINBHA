@@ -330,8 +330,12 @@ test('WinScreen/WinFocus PowerShell blocks have zero inline single-quote breaks 
   const preloadJs = fs.readFileSync(path.join(__dirname, '..', 'electron', 'preload.js'), 'utf8');
   assert.ok(ovJs.includes('shouldAutoCloseAfterResponse'), 'overlay.js missing shouldAutoCloseAfterResponse');
   assert.ok(ovJs.includes('onCloseQuickChat') && ovJs.includes('onOverlayBlurred'), 'overlay.js missing outside-click / blur close hooks');
+  assert.ok(ovJs.includes('lastQuickChatOpenAt') && ovJs.includes('reportBirdHitbox'), 'overlay.js missing blur race guard & hitbox sync');
   assert.ok(ovCss.includes('.overlay-body.quick-chat-active'), 'overlay.css missing quick-chat-active pointer-events rule');
-  assert.ok(preloadJs.includes('onCloseQuickChat') && preloadJs.includes('onOverlayBlurred'), 'preload.js missing overlay close IPC hooks');
+  assert.ok(preloadJs.includes('onCloseQuickChat') && preloadJs.includes('onOpenQuickChat') && preloadJs.includes('reportBirdHitbox'), 'preload.js missing overlay IPC hooks');
+
+  const mainJs = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
+  assert.ok(mainJs.includes('ensureAutoStartInitialized') && mainJs.includes('getCursorScreenPoint'), 'main.js missing 24/7 auto-start & cursor hitbox monitor');
 
   const capRes = await safeDesktopScreenAction({ action: 'capture_screen' });
   assert.strictEqual(capRes.success, true);

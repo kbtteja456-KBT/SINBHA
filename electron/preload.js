@@ -28,8 +28,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onCloseQuickChat: (callback) => {
     ipcRenderer.on('close-quick-chat', () => callback());
   },
+  onOpenQuickChat: (callback) => {
+    ipcRenderer.on('open-quick-chat', () => callback());
+  },
   onOverlayBlurred: (callback) => {
     ipcRenderer.on('overlay-blurred', () => callback());
+  },
+  reportBirdHitbox: (rect) => {
+    ipcRenderer.send('report-bird-hitbox', rect);
   },
   triggerEmergencyStop: () => ipcRenderer.invoke('trigger-emergency-stop'),
 
