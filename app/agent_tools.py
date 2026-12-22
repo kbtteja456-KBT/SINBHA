@@ -1806,6 +1806,7 @@ async def handle_inspect_screen(user_id: int, args: dict, ctx: dict) -> dict:
         relay_manager=ctx.get("relay_manager"),
         db_module=ctx.get("db"),
         source_device=ctx.get("source_device"),
+        source_device_id=ctx.get("source_device_id"),
         force_refresh=force_refresh,
         mode=mode,
         language_style=language_style,
@@ -1836,6 +1837,7 @@ async def handle_coding_assistant(user_id: int, args: dict, ctx: dict) -> dict:
         relay_manager=ctx.get("relay_manager"),
         db_module=ctx.get("db"),
         source_device=ctx.get("source_device"),
+        source_device_id=ctx.get("source_device_id"),
     )
 
 
@@ -1856,6 +1858,7 @@ async def handle_screen_interact(user_id: int, args: dict, ctx: dict) -> dict:
         relay_manager=ctx.get("relay_manager"),
         db_module=ctx.get("db"),
         source_device=ctx.get("source_device"),
+        source_device_id=ctx.get("source_device_id"),
         already_confirmed=bool(ctx.get("already_confirmed")),
     )
 

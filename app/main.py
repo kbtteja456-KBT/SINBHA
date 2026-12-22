@@ -1022,6 +1022,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
                 "user_settings": all_settings or {},
                 "already_confirmed": True,
                 "source_device": resolved_source_device,
+                "source_device_id": payload.device_id,
             }
 
             tool_res = {}
@@ -1112,6 +1113,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             relay_manager=relay_manager,
             db_module=db,
             source_device=resolved_source_device,
+            source_device_id=payload.device_id,
         )
         if fast_res is not None:
             fast_reply = fast_res["reply"]
@@ -1214,6 +1216,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             raw_user_devices=user_devices_list,
             initial_stopped=was_stopped,
             source_device=resolved_source_device,
+            source_device_id=payload.device_id,
         )
         if getattr(db, "is_sqlite", False):
             db.save_message(user_id, "user", user_msg)

@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.48': [
+      '👁️ Fixed Chrome LeetCode & Multi-Tab Notepad UIA JSON control-character crash so live screen reading works smoothly across every window',
+      '💻 Fixed Quick Text Bird multi-laptop targeting via exact source device_id and added native Gemini generateContent Vision OCR fallback',
+      '🧪 Added visual post-Run LeetCode test verification and foreground overlay-window skip on active window checks'
+    ],
     '1.4.47': [
       '👁️ Live Screen Reading Inside Chrome, Google Colab, VS Code & Editors: automatic ephemeral Vision OCR when UI trees only show toolbars, plus Document/Edit-first UIA capture',
       '🖱️ Visual Coordinate Clicking & Typing: SINBHA can now click buttons/cells, type code or searches, and scroll inside web pages and canvas apps with live verification',

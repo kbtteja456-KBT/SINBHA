@@ -679,6 +679,7 @@ async def run_agent_loop(
     raw_user_devices: Optional[list] = None,
     initial_stopped: Optional[bool] = None,
     source_device: Optional[str] = None,
+    source_device_id: Optional[str] = None,
 ) -> AgentResult:
     """
     Runs the agent loop:
@@ -744,6 +745,7 @@ async def run_agent_loop(
         "user_message": user_message,
         "user_devices": user_devices,
         "source_device": source_device,
+        "source_device_id": source_device_id,
     }
     if all_settings is not None:
         ctx["user_settings"] = all_settings

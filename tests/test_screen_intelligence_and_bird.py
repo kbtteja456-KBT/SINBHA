@@ -669,3 +669,37 @@ class TestScreenIntelligenceAndCodingAssistant:
             res = await run_general_screen_task(uid, "Click inside the first Colab cell", "laptop", mock_relay2, db_module=db)
         assert res["success"] is True
         assert res["step_log"][0]["action"] == "click_point"
+
+    @pytest.mark.asyncio
+    async def test_multi_laptop_source_device_id_and_native_gemini_vision(self):
+        from app.screen_intelligence import resolve_screen_target_device, analyze_screen_with_vision
+
+        uid, _ = _setup_verified_user_and_devices()
+        # Add a second trusted Windows laptop so there are two Windows laptops paired
+        d3 = db.create_or_register_device(uid, "win_laptop_2", "BHANUTEJA", "windows", is_signup=True)
+        if d3.get("pairing_code"):
+            db.approve_device_pairing(uid, d3["pairing_code"])
+
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+
+        # With source_device_id provided, disambiguates cleanly to exact calling laptop
+        dev_res = resolve_screen_target_device(
+            uid, "auto", mock_relay, db_module=db, source_device="laptop", source_device_id="win_laptop_2"
+        )
+        assert dev_res["ok"] is True
+        assert dev_res["device_id"] == "win_laptop_2"
+        assert dev_res["device_name"] == "BHANUTEJA"
+
+        # Native Gemini generateContent endpoint extracts visible screen text cleanly
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": "LeetCode #3 Longest Substring Without Repeating Characters"}]}}]
+        }
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=fake_resp)
+        with patch("app.screen_intelligence.build_ordered_provider_chain", return_value=[{"provider": "gemini", "model": "gemini-2.5-flash", "api_key": "gk", "endpoint": "https://e"}]), \
+             patch("app.agent_loop._get_llm_http_client", return_value=fake_client):
+            out = await analyze_screen_with_vision("ZmFrZQ==", "Explain this problem", "Google Chrome")
+        assert "Longest Substring" in (out or "")

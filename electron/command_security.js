@@ -149,11 +149,11 @@ function validateAppTarget(rawApp) {
  */
 function getActiveWindowInfo() {
   return new Promise((resolve) => {
-    const ps = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinUtil { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); public static string GetActiveTitle() { StringBuilder sb = new StringBuilder(256); IntPtr h = GetForegroundWindow(); if (h == IntPtr.Zero) return ""; GetWindowText(h, sb, 256); return sb.ToString(); } }'; [WinUtil]::GetActiveTitle()`;
+    const ps = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinUtil { public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } public static string GetTitle(IntPtr h) { if (h == IntPtr.Zero) return ""; StringBuilder sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString().Trim(); } public static bool IsOwn(string t) { return t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What"); } public static bool IsReal(IntPtr h) { if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false; string t = GetTitle(h); if (string.IsNullOrEmpty(t) || IsOwn(t)) return false; if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false; int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); if (cloaked != 0) return false; RECT r; if (!GetWindowRect(h, out r)) return false; return (r.Right - r.Left) > 120 && (r.Bottom - r.Top) > 120; } public static string GetActiveTitle() { IntPtr fg = GetForegroundWindow(); if (IsReal(fg)) return GetTitle(fg); IntPtr best = IntPtr.Zero; EnumWindows(delegate(IntPtr h, IntPtr l) { if (!IsReal(h)) return true; best = h; return false; }, IntPtr.Zero); return best != IntPtr.Zero ? GetTitle(best) : GetTitle(fg); } }'; [WinUtil]::GetActiveTitle()`;
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
-      { shell: false, windowsHide: true, timeout: 2500 },
+      { shell: false, windowsHide: true, timeout: 3000 },
       (err, stdout) => {
         if (err || !stdout) {
           return resolve(null);
@@ -1357,19 +1357,33 @@ function encodePowershellUtf16(script) {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
+function sanitizeControlChars(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 32) {
+      out += (code === 10 || code === 13 || code === 9) ? ' ' : '';
+    } else {
+      out += raw[i];
+    }
+  }
+  return out;
+}
+
 function runStaticPowershellJson(script, timeoutMs = 4500) {
   return new Promise((resolve) => {
     const encoded = encodePowershellUtf16(script);
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { shell: false, windowsHide: true, timeout: timeoutMs },
-      (err, stdout) => {
+      { shell: false, windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
+      (err, stdout, stderr) => {
         if (err || !stdout) {
-          return resolve({ ok: false, error: err ? err.message : 'Empty output' });
+          const detail = (stderr || (err ? err.message : 'Empty output') || '').slice(0, 300);
+          return resolve({ ok: false, error: detail });
         }
         try {
-          const parsed = JSON.parse(stdout.trim());
+          const parsed = JSON.parse(sanitizeControlChars(stdout.trim()));
           resolve({ ok: true, data: parsed });
         } catch (parseErr) {
           resolve({ ok: false, error: `Invalid UIA output: ${parseErr.message}` });
@@ -1400,6 +1414,16 @@ public class WinScreen {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static string Clean(string s, int maxLen) {
+    if (string.IsNullOrEmpty(s)) return "";
+    StringBuilder sb = new StringBuilder(Math.Min(s.Length, maxLen));
+    foreach (char ch in s) {
+      if (sb.Length >= maxLen) break;
+      if (ch == 13 || ch == 10 || ch == 9) sb.Append(' ');
+      else if (ch >= 32) sb.Append(ch);
+    }
+    return sb.ToString().Trim();
+  }
   public static string GetTitle(IntPtr h) {
     if (h == IntPtr.Zero) return "";
     StringBuilder sb = new StringBuilder(256);
@@ -1472,9 +1496,9 @@ if ($hwnd -ne [IntPtr]::Zero) {
             } catch {}
           }
           if ($rawDoc) {
-            $cleanDoc = $rawDoc.Trim()
+            $cleanDoc = [WinScreen]::Clean($rawDoc, 3000)
             if ($cleanDoc.Length -gt 0 -and $visLines.Count -lt 180) {
-              [void]$visLines.Add($cleanDoc.Substring(0, [Math]::Min($cleanDoc.Length, 4200)))
+              [void]$visLines.Add($cleanDoc)
             }
           }
         }
@@ -1489,7 +1513,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
         if ($null -eq $el) { continue }
         $c = $el.Current
         if ($c.IsOffscreen -or -not $c.IsEnabled) { continue }
-        $name = if ($c.Name) { $c.Name.Trim() } else { "" }
+        $name = [WinScreen]::Clean($c.Name, 240)
         $ct = if ($c.ControlType -and $c.ControlType.ProgrammaticName) { $c.ControlType.ProgrammaticName.Replace("ControlType.", "") } else { "" }
         $isInteractive = $ct -in @("Button","Edit","CheckBox","RadioButton","ComboBox","ListItem","MenuItem","TabItem","Hyperlink","ToggleSwitch","Slider","Document")
         $isCheckable = $false
@@ -1508,7 +1532,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
             $vp = $null
             if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
               $rawV = [string]$vp.Current.Value
-              if ($rawV) { $valText = $rawV.Substring(0, [Math]::Min($rawV.Length, 1600)) }
+              if ($rawV) { $valText = [WinScreen]::Clean($rawV, 1600) }
             }
           } catch {}
           if (-not $valText) {
@@ -1516,7 +1540,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
               $txtP = $null
               if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$txtP) -and $null -ne $txtP) {
                 $rawT = [string]$txtP.DocumentRange.GetText(1600)
-                if ($rawT) { $valText = $rawT.Trim() }
+                if ($rawT) { $valText = [WinScreen]::Clean($rawT, 1600) }
               }
             } catch {}
           }
@@ -1609,6 +1633,16 @@ public class WinFocus {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static string Clean(string s, int maxLen) {
+    if (string.IsNullOrEmpty(s)) return "";
+    StringBuilder sb = new StringBuilder(Math.Min(s.Length, maxLen));
+    foreach (char ch in s) {
+      if (sb.Length >= maxLen) break;
+      if (ch == 13 || ch == 10 || ch == 9) sb.Append(' ');
+      else if (ch >= 32) sb.Append(ch);
+    }
+    return sb.ToString().Trim();
+  }
   public static string GetTitle(IntPtr h) {
     if (h == IntPtr.Zero) return "";
     StringBuilder sb = new StringBuilder(256);
@@ -1704,14 +1738,14 @@ $bmp = New-Object System.Drawing.Bitmap($w, $h)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
 $g.Dispose()
-$scale = [Math]::Min(1280.0 / [Math]::Max($w, 1), 1.0)
+$scale = [Math]::Min(1024.0 / [Math]::Max($w, 1), 1.0)
 $tw = [Math]::Max(1, [int]($w * $scale))
 $th = [Math]::Max(1, [int]($h * $scale))
 $scaled = if ($scale -lt 0.99) { New-Object System.Drawing.Bitmap($bmp, $tw, $th) } else { $bmp }
 $ms = New-Object System.IO.MemoryStream
 $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
 $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-$encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]75)
+$encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]68)
 $scaled.Save($ms, $codec, $encParams)
 $b64 = [Convert]::ToBase64String($ms.ToArray())
 $ms.Dispose()
