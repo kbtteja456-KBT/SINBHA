@@ -19,6 +19,11 @@ module.exports = {
 
   // Version features for "What's New" popup
   WHATS_NEW: {
+    '1.4.47': [
+      '👁️ Live Screen Reading Inside Chrome, Google Colab, VS Code & Editors: automatic ephemeral Vision OCR when UI trees only show toolbars, plus Document/Edit-first UIA capture',
+      '🖱️ Visual Coordinate Clicking & Typing: SINBHA can now click buttons/cells, type code or searches, and scroll inside web pages and canvas apps with live verification',
+      '🔒 Added automatic .env file privacy protection so secret credentials are never captured on screen'
+    ],
     '1.4.46': [
       '🧠 Fixed "that command isn\'t supported on your phone" & screen snapshot errors by keeping accessibility_action & desktop_screen_action intact across heartbeats',
       '🌐 Fixed "Open Google" on Windows to launch https://www.google.com directly in your browser'

@@ -1346,7 +1346,10 @@ const DESKTOP_SENSITIVE_WINDOW_KEYWORDS = [
 
 function isSensitiveDesktopWindow(title) {
   if (!title || typeof title !== 'string') return false;
-  const low = title.toLowerCase();
+  const low = title.toLowerCase().trim();
+  if (low.endsWith('.env') || low.includes(' - .env') || low.includes('\\.env') || low.includes('/.env')) {
+    return true;
+  }
   return DESKTOP_SENSITIVE_WINDOW_KEYWORDS.some((kw) => low.includes(kw));
 }
 
@@ -1441,9 +1444,46 @@ if ($hwnd -ne [IntPtr]::Zero) {
   try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     if ($root -ne $null) {
+      # 1) Prioritize Document & Edit controls first so Chrome/Editor text isn't crowded out by toolbar buttons
+      try {
+        $docCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document)
+        $editCond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+        $textCond = New-Object System.Windows.Automation.OrCondition($docCond, $editCond)
+        $textEls = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $textCond)
+        $maxText = [Math]::Min($textEls.Count, 12)
+        for ($j = 0; $j -lt $maxText; $j++) {
+          $tel = $textEls.Item($j)
+          if ($null -eq $tel) { continue }
+          $tc = $tel.Current
+          if ($tc.IsOffscreen -or [bool]$tc.IsPassword) { continue }
+          $rawDoc = ""
+          try {
+            $vp = $null
+            if ($tel.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) {
+              $rawDoc = [string]$vp.Current.Value
+            }
+          } catch {}
+          if (-not $rawDoc) {
+            try {
+              $txtP = $null
+              if ($tel.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$txtP) -and $null -ne $txtP) {
+                $rawDoc = [string]$txtP.DocumentRange.GetText(4200)
+              }
+            } catch {}
+          }
+          if ($rawDoc) {
+            $cleanDoc = $rawDoc.Trim()
+            if ($cleanDoc.Length -gt 0 -and $visLines.Count -lt 180) {
+              [void]$visLines.Add($cleanDoc.Substring(0, [Math]::Min($cleanDoc.Length, 4200)))
+            }
+          }
+        }
+      } catch {}
+
+      # 2) Walk controls & visible text lines
       $cond = [System.Windows.Automation.Automation]::ControlViewCondition
       $walker = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-      $maxScan = [Math]::Min($walker.Count, 550)
+      $maxScan = [Math]::Min($walker.Count, 420)
       for ($i = 0; $i -lt $maxScan; $i++) {
         $el = $walker.Item($i)
         if ($null -eq $el) { continue }
@@ -1488,8 +1528,8 @@ if ($hwnd -ne [IntPtr]::Zero) {
           $cx = [int]($rect.Left + ($rect.Width / 2))
           $cy = [int]($rect.Top + ($rect.Height / 2))
         }
-        if ($name -and $visLines.Count -lt 160) { [void]$visLines.Add($name) }
-        if ($valText -and $visLines.Count -lt 160) { [void]$visLines.Add($valText) }
+        if ($name -and $visLines.Count -lt 180) { [void]$visLines.Add($name) }
+        if ($valText -and $visLines.Count -lt 180) { [void]$visLines.Add($valText) }
         if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 90) {
           $isPwd = [bool]$c.IsPassword
           [void]$nodes.Add(@{
@@ -1519,7 +1559,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
 } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
 
-  const res = await runStaticPowershellJson(psScript, 7500);
+  const res = await runStaticPowershellJson(psScript, 11500);
   if (!res.ok || !res.data) {
     const activeWin = await getActiveWindowInfo();
     const fgTitle = activeWin && activeWin.title ? activeWin.title : '';

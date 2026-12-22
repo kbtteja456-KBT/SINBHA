@@ -594,3 +594,78 @@ class TestScreenIntelligenceAndCodingAssistant:
         assert r_g is not None
         assert r_g["action_receipt"]["tool"] == "open_url"
         assert r_g["action_receipt"]["status"] == "succeeded"
+
+    @pytest.mark.asyncio
+    async def test_chrome_ide_vision_trigger_env_privacy_and_vision_action_grounding(self):
+        from app.screen_intelligence import observe_live_screen, _SCREEN_CACHE
+
+        uid, _ = _setup_verified_user_and_devices()
+        invalidate_screen_cache(uid)
+
+        # 1. Chrome Colab with only toolbar nodes (no extracted body) MUST set needs_vision=True
+        colab_struct = extract_structured_screen_context({
+            "window_title": "Untitled5.ipynb - Colab - Google Chrome",
+            "visible_text": "Back\nReload\nUntitled5.ipynb - Colab\ncolab.research.google.com/drive/abc",
+            "nodes": [{"name": "Back", "role": "Button", "is_clickable": True}, {"name": "Reload", "role": "Button", "is_clickable": True}],
+        })
+        assert colab_struct["needs_vision"] is True
+
+        # Notepad with extracted editor_code does NOT unnecessarily trigger Vision
+        notepad_struct = extract_structured_screen_context({
+            "window_title": "Untitled - Notepad",
+            "visible_text": "Untitled - Notepad\nsdfgfdgsdgdhfggnvbnvbnhfghfg",
+            "nodes": [{"name": "Text Editor", "role": "Edit", "is_editable": True, "value": "sdfgfdgsdgdhfggnvbnvbnhfghfg"}],
+        })
+        assert notepad_struct["needs_vision"] is False
+
+        # 2. .env files MUST be blocked from screen capture for security
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={
+                "status": "succeeded",
+                "result": {"success": True, "window_title": "tacker - Antigravity IDE - .env", "visible_text": "", "nodes": []},
+            }
+        )
+        env_snap = await observe_live_screen(
+            uid,
+            {"device_id": "win_laptop_1", "device_name": "My Laptop", "device_kind": "laptop", "cmd_type": "desktop_screen_action", "is_phone": False},
+            mock_relay,
+            vision_question="what is inside .env",
+        )
+        assert env_snap["success"] is False
+        assert env_snap["error"] == "NEVER_TOUCH_BLOCKED"
+
+        # 3. _select_relevant_tools must include inspect_screen & screen_interact for file/colab/action prompts
+        all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
+        file_tools = {t["function"]["name"] for t in _select_relevant_tools(all_names, default_registry, "can you read that html file", [], [])}
+        assert "inspect_screen" in file_tools and "screen_interact" in file_tools
+
+        # 4. run_general_screen_task falls back to visual coordinate click_point when UIA has <=5 nodes
+        invalidate_screen_cache(uid)
+        mock_relay2 = MagicMock()
+        mock_relay2.is_device_connected.return_value = True
+        mock_relay2.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay2.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                # Observe dump_tree (only 1 button)
+                {"status": "succeeded", "result": {"success": True, "window_title": "Untitled5.ipynb - Colab - Google Chrome", "screen_width": 1920, "screen_height": 1080, "visible_text": "Back", "nodes": [{"name": "Back", "role": "Button", "is_clickable": True, "bounds": {"center_x": 20, "center_y": 50}}]}},
+                # Observe capture_screen
+                {"status": "succeeded", "result": {"success": True, "base64": "ZmFrZWpwZw=="}},
+                # Act click_point
+                {"status": "succeeded", "result": {"success": True, "x": 320, "y": 240}},
+                # Verify dump_tree + capture_screen (reused cleanly for Step 2 -> finished)
+                {"status": "succeeded", "result": {"success": True, "window_title": "Untitled5.ipynb - Colab - Google Chrome", "visible_text": "Back\ndf = pd.read_csv('data.csv')", "nodes": []}},
+                {"status": "succeeded", "result": {"success": True, "base64": "ZmFrZWpwZw=="}},
+            ]
+        )
+        vision_actions = iter([
+            '{"action": "click_point", "x": 320, "y": 240, "target": "First Colab cell"}',
+            '{"action": "finished", "summary": "Clicked inside the Colab cell."}',
+        ])
+        with patch("app.screen_intelligence.analyze_screen_with_vision", new=AsyncMock(return_value="Colab cell shows df = pd.read_csv('data.csv')")), \
+             patch("app.screen_intelligence.call_vision_action_model", new=AsyncMock(side_effect=lambda *a, **kw: next(vision_actions))):
+            res = await run_general_screen_task(uid, "Click inside the first Colab cell", "laptop", mock_relay2, db_module=db)
+        assert res["success"] is True
+        assert res["step_log"][0]["action"] == "click_point"
