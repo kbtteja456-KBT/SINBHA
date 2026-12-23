@@ -668,30 +668,54 @@ async function safeTypeInput(payload) {
   }
 
   const { text, pressEnter } = validation;
+  const selectAll = Boolean(payload && typeof payload === 'object' && (payload.selectAll || payload.replace_all));
+  const targetHint = (payload && typeof payload === 'object' && payload.target) ? String(payload.target).trim() : '';
   const previousClipboard = clipboard.readText();
 
-  // Step C2.9 Item 5: Verify intended foreground window
-  const activeWin = await getActiveWindowInfo();
-  const isForegroundVerified = Boolean(activeWin && activeWin.title);
+  // Focus intended non-SINBHA target window once before typing so text lands across any open app/editor
+  let fgTitle = (payload && typeof payload === 'object' && payload.foregroundTitleHint) ? String(payload.foregroundTitleHint).trim() : '';
+  if (!fgTitle) {
+    fgTitle = await focusTargetDesktopWindow();
+  }
+  if (isSensitiveDesktopWindow(fgTitle)) {
+    return {
+      success: false,
+      blocked: true,
+      error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+      message: `Typing blocked on sensitive window '${fgTitle}'.`
+    };
+  }
+
+  // Click matching Edit/Document input box if explicitly targeted
+  if (targetHint) {
+    const tree = await dumpDesktopUiTree();
+    if (tree.success && Array.isArray(tree.nodes)) {
+      const lowT = targetHint.toLowerCase();
+      const match = tree.nodes.find((n) => String(n.name || '').toLowerCase().includes(lowT) || String(n.role || '').toLowerCase() === 'edit' || String(n.role || '').toLowerCase() === 'document');
+      if (match && match.bounds && match.bounds.center_x >= 0 && match.bounds.center_y >= 0 && !match.is_password) {
+        await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
+        await new Promise((r) => setTimeout(r, 75));
+      }
+    }
+  }
+
+  const isForegroundVerified = Boolean(fgTitle);
 
   if (text) {
     clipboard.writeText(text);
   }
 
-  // Pre-determined, safe character sequences for WScript.Shell SendKeys
-  // Fixed literal constants ONLY — no user input is ever placed in SendKeys string
   const pasteToken = text ? '^v' : '';
   const enterToken = pressEnter ? '~' : '';
-  const sendKeysKeys = `${pasteToken}${enterToken}`;
-
-  if (!sendKeysKeys) {
+  if (!selectAll && !pasteToken && !enterToken) {
     return { success: true, text, enter: pressEnter, verified: isForegroundVerified };
   }
 
-  const psScript = `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 250; $ws.SendKeys('${sendKeysKeys}')`;
+  const psScript = selectAll
+    ? `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 60; $ws.SendKeys('^a'); Start-Sleep -Milliseconds 45; $ws.SendKeys('${pasteToken}${enterToken}')`
+    : `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 70; $ws.SendKeys('${pasteToken}${enterToken}')`;
 
   const execRes = await new Promise((resolve) => {
-    // Uses execFile directly pointing to powershell.exe with argument array and NO shell
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
@@ -706,9 +730,9 @@ async function safeTypeInput(payload) {
     );
   });
 
-  // Step C2.9 Item 5: Restore the previous clipboard after pasting
+  // Restore previous clipboard shortly after paste completes
   try {
-    await new Promise(r => setTimeout(r, 200));
+    await new Promise(r => setTimeout(r, 120));
     clipboard.writeText(previousClipboard || '');
   } catch (e) {}
 
@@ -732,7 +756,7 @@ async function safeTypeInput(payload) {
     verified: true,
     text,
     enter: pressEnter,
-    foreground_window: activeWin.title
+    foreground_window: fgTitle
   };
 }
 
@@ -1902,25 +1926,22 @@ async function safeDesktopScreenAction(payload) {
   }
 
   if (action === 'type_text') {
-    return safeTypeInput({ text: p.text || '', press_enter: Boolean(p.press_enter || p.submit_enter) });
+    return safeTypeInput({
+      text: p.text || '',
+      target: p.target || '',
+      press_enter: Boolean(p.press_enter || p.submit_enter),
+      selectAll: Boolean(p.replace_all),
+      foregroundTitleHint: focusedTitle
+    });
   }
   if (action === 'select_all_type') {
-    const val = validateTypeInputPayload({ text: p.text || '', press_enter: Boolean(p.press_enter || p.submit_enter) });
-    if (!val.valid) return { success: false, error: val.error };
-    if (p.target) {
-      const tree = await dumpDesktopUiTree();
-      if (tree.success && Array.isArray(tree.nodes)) {
-        const lowT = String(p.target).trim().toLowerCase();
-        const match = tree.nodes.find((n) => String(n.name || '').toLowerCase().includes(lowT) || String(n.role || '').toLowerCase() === 'edit' || String(n.role || '').toLowerCase() === 'document');
-        if (match && match.bounds) {
-          await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
-          await new Promise((r) => setTimeout(r, 80));
-        }
-      }
-    }
-    await safePressKeys('ctrl+a');
-    await new Promise((r) => setTimeout(r, 60));
-    return safeTypeInput({ text: val.text, press_enter: val.pressEnter });
+    return safeTypeInput({
+      text: p.text || '',
+      target: p.target || '',
+      press_enter: Boolean(p.press_enter || p.submit_enter),
+      selectAll: true,
+      foregroundTitleHint: focusedTitle
+    });
   }
   if (action === 'press_keys') {
     return safePressKeys(p.keys || 'enter');

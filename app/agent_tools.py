@@ -1548,10 +1548,10 @@ async def handle_open_app(user_id: int, args: dict, ctx: dict) -> dict:
 
 
 async def handle_type_text(user_id: int, args: dict, ctx: dict) -> dict:
-    """Types text safely into active window. Strictly prohibits passwords, OTPs, or payments."""
+    """Types text safely into active window across laptop or phone. Strictly prohibits passwords, OTPs, or payments."""
     text = args.get("text", "")
     press_enter = bool(args.get("press_enter", False))
-    target_hint = args.get("target_device", "laptop")
+    target_hint = args.get("target_device") or ctx.get("source_device") or "laptop"
 
     is_safe, error_msg = validate_safe_typing_text(text)
     if not is_safe:
@@ -1584,7 +1584,7 @@ async def handle_type_text(user_id: int, args: dict, ctx: dict) -> dict:
             tools_res = await tools_res
         if isinstance(tools_res, (list, set, tuple)):
             supported = tools_res
-    if supported is not None and "type_text" not in supported:
+    if supported is not None and "type_text" not in supported and "accessibility_action" not in supported:
         p_name = (target_dev.get("platform") or "device").capitalize()
         return {
             "success": False,
@@ -1593,13 +1593,19 @@ async def handle_type_text(user_id: int, args: dict, ctx: dict) -> dict:
             "error": f"Tool 'type_text' not supported on {target_dev.get('name')}",
         }
 
+    is_android_target = "android" in (target_dev.get("platform") or "").lower() or "phone" in (target_dev.get("platform") or "").lower()
+    use_acc_type = is_android_target and (not supported or "type_text" not in supported)
     cmd_id = f"cmd_type_{int(time.time() * 1000)}"
     cmd_data = {
         "id": cmd_id,
         "sender_device": trusted[0]["device_id"] if trusted else "server",
         "target_device": target_dev["device_id"],
-        "type": "type_input",
-        "payload": {"text": text, "press_enter": press_enter},
+        "type": "accessibility_action" if use_acc_type else "type_input",
+        "payload": (
+            {"action": "type_text", "text": text, "press_enter": press_enter}
+            if use_acc_type
+            else {"text": text, "press_enter": press_enter}
+        ),
         "created_at": time.time(),
         "expiry": 86400,
     }
@@ -1674,7 +1680,7 @@ async def handle_press_keys(user_id: int, args: dict, ctx: dict) -> dict:
         keys = "+".join(str(k).strip().lower() for k in raw_keys)
     else:
         keys = str(raw_keys).strip().lower()
-    target_hint = args.get("target_device", "laptop")
+    target_hint = args.get("target_device") or ctx.get("source_device") or "laptop"
 
     if keys not in ALLOWED_KEY_COMBINATIONS:
         return {"success": False, "error": f"Key combination '{keys}' is not allowlisted."}

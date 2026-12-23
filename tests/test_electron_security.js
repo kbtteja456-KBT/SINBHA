@@ -336,6 +336,7 @@ test('WinScreen/WinFocus PowerShell blocks have zero inline single-quote breaks 
 
   const mainJs = fs.readFileSync(path.join(__dirname, '..', 'electron', 'main.js'), 'utf8');
   assert.ok(mainJs.includes('ensureAutoStartInitialized') && mainJs.includes('getCursorScreenPoint'), 'main.js missing 24/7 auto-start & cursor hitbox monitor');
+  assert.ok(secSrc.includes('selectAll') && secSrc.includes('foregroundTitleHint'), 'command_security.js missing single-spawn selectAll paste optimization');
 
   const capRes = await safeDesktopScreenAction({ action: 'capture_screen' });
   assert.strictEqual(capRes.success, true);

@@ -69,6 +69,9 @@ class SinbhaCompanionService : Service() {
             "open_app",
             "open_url",
             "open_settings",
+            "type_text",
+            "type_input",
+            "press_keys",
             "send_note",
             "ring_phone",
             "sync_tasks",
@@ -436,7 +439,7 @@ class SinbhaCompanionService : Service() {
                     val msg = JSONObject(text)
                     val rawType = msg.optString("type")
                     val type = if (rawType == "remote_command") msg.optString("command_type", rawType) else rawType
-                    if (type in listOf("open_app", "open_url", "open_settings", "ring_phone", "send_note", "emergency_stop", "get_device_status", "accessibility_action", "android_screen_task", "get_notifications", "get_inbox")) {
+                    if (type in listOf("open_app", "open_url", "open_settings", "type_text", "type_input", "press_keys", "ring_phone", "send_note", "emergency_stop", "get_device_status", "accessibility_action", "android_screen_task", "get_notifications", "get_inbox")) {
                         serviceScope.launch {
                             executeAndReportCommand(msg)
                         }
@@ -890,6 +893,53 @@ class SinbhaCompanionService : Service() {
                         serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
                     }
                 }
+                "type_input", "type_text" -> {
+                    handlerRan = "android:SinbhaAccessibilityService.typeText"
+                    val s = SinbhaAccessibilityService.instance
+                    if (s == null) {
+                        finalOutcome = "failed"
+                        val accStatus = getAccessibilityStatus(applicationContext)
+                        val guidance = getAccessibilityGuidance(accStatus)
+                        val resObj = JSONObject().apply {
+                            put("success", false)
+                            put("accessibility_status", accStatus)
+                            put("guidance", guidance)
+                            put("error", guidance)
+                        }
+                        sendWsStatus(cmdId, "failed", error = guidance, result = resObj)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = guidance, result = resObj) }
+                    } else {
+                        val txt = payload.optString("text", "")
+                        val target = payload.optString("target", "").ifEmpty { null }
+                        val replaceAll = payload.optBoolean("replace_all", false)
+                        val submitEnter = payload.optBoolean("submit_enter", payload.optBoolean("press_enter", false))
+                        val outcome = s.typeText(txt, target, replaceAll = replaceAll, submitEnter = submitEnter)
+                        val st = if (outcome.optBoolean("success", false)) "succeeded" else "failed"
+                        finalOutcome = st
+                        val err = outcome.optString("error", null)
+                        sendWsStatus(cmdId, st, result = outcome, error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
+                    }
+                }
+                "press_keys" -> {
+                    handlerRan = "android:SinbhaAccessibilityService.pressKeyAction"
+                    val s = SinbhaAccessibilityService.instance
+                    if (s == null) {
+                        finalOutcome = "failed"
+                        val accStatus = getAccessibilityStatus(applicationContext)
+                        val guidance = getAccessibilityGuidance(accStatus)
+                        sendWsStatus(cmdId, "failed", error = guidance)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = guidance) }
+                    } else {
+                        val keys = payload.optString("keys", "enter")
+                        val outcome = s.pressKeyAction(keys)
+                        val st = if (outcome.optBoolean("success", false)) "succeeded" else "failed"
+                        finalOutcome = st
+                        val err = outcome.optString("error", null)
+                        sendWsStatus(cmdId, st, result = outcome, error = err)
+                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
+                    }
+                }
                 else -> {
                     finalOutcome = "failed"
                     val err = "Unsupported command type: $type"
@@ -897,6 +947,15 @@ class SinbhaCompanionService : Service() {
                     serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = err) }
                 }
             }
+        } catch (t: Throwable) {
+            finalOutcome = "failed"
+            val errMsg = t.message ?: "Android command execution failed"
+            val errObj = JSONObject().apply {
+                put("success", false)
+                put("error", errMsg)
+            }
+            sendWsStatus(cmdId, "failed", result = errObj, error = errMsg)
+            serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", result = errObj, error = errMsg) }
         } finally {
             val timeSent = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date())
             recordCommandTrace(cmdId, type, handlerRan, finalOutcome, timeReceived, timeSent)

@@ -809,3 +809,93 @@ class TestScreenIntelligenceAndCodingAssistant:
         assert "Problems - LeetCode" in res["message"]
         # Confirm ZERO wasted capture_screen calls when UIA nodes (>5) already succeeded
         assert mock_relay.wait_for_command_completion.call_count == 3
+
+    def test_multi_key_provider_pool_rotation_and_isolated_key_lockout(self):
+        import os
+        from app.llm_provider_config import build_ordered_provider_chain, telemetry
+
+        telemetry.lockouts.clear()
+        telemetry._rr_cursors.clear()
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "gsk_acc_1",
+            "GROQ_API_KEY2": "gsk_acc_2",
+            "GROQ_API_KEYS": "gsk_acc_3,gsk_acc_4",
+            "GEMINI_API_KEY": "gem_acc_1",
+            "GEMINI_API_KEY2": "gem_acc_2",
+        }, clear=False):
+            c1 = [c["api_key"] for c in build_ordered_provider_chain() if c["provider"] == "groq"]
+            c2 = [c["api_key"] for c in build_ordered_provider_chain() if c["provider"] == "groq"]
+            assert len(c1) == 4
+            assert c1[0] != c2[0]  # Round-robin distributes across accounts
+
+            # Rate-limiting 1 key isolates ONLY that key without locking sibling Groq keys
+            telemetry.mark_key_lockout("gsk_acc_1", 120.0, "rate_limit")
+            c3 = [c["api_key"] for c in build_ordered_provider_chain() if c["provider"] == "groq"]
+            assert "gsk_acc_1" not in c3
+            assert len(c3) == 3
+
+    @pytest.mark.asyncio
+    async def test_direct_type_text_no_prompt_and_coding_editor_autofocus(self):
+        from app.agent_loop import run_agent_loop
+        from app.agent_tools import default_registry
+        from app.screen_intelligence import run_coding_assistant, invalidate_screen_cache
+
+        uid, _ = _setup_verified_user_and_devices()
+        user_devs = [{"device_id": "win_laptop_1", "name": "My Laptop", "platform": "windows", "status": "trusted", "is_online": True}]
+
+        # 1. Direct type_text from user must execute immediately WITHOUT confirmation card
+        llm_type = iter([
+            {"success": True, "message": {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "tc_t", "function": {"name": "type_text", "arguments": json.dumps({"text": "hello world", "target_device": "laptop"})}}
+            ]}},
+        ])
+        with patch("app.agent_loop._call_llm_with_tools", new=AsyncMock(side_effect=lambda *a, **kw: next(llm_type))), \
+             patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk", "endpoint": "https://e"}), \
+             patch.object(default_registry.get("type_text"), "handler", new=AsyncMock(return_value={"success": True, "status": "succeeded", "target_device": "My Laptop", "message": "Typed text into active window."})):
+            res = await run_agent_loop(
+                user_id=uid,
+                user_message="type hello world",
+                chat_history=[],
+                remembered_facts=[],
+                user_devices=user_devs,
+                db_module=db,
+            )
+        assert res.confirmation_card is None
+        assert "Typed text" in res.reply
+
+        # 2. Coding assistant auto-clicks inside editor via Vision when Chrome omits UIA Edit bounds
+        invalidate_screen_cache(uid)
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                # 1. dump_tree (Chrome LeetCode without Edit node)
+                {"status": "succeeded", "result": {"success": True, "window_title": "Two Sum - LeetCode - Google Chrome", "visible_text": "Two Sum Example 1: nums=[2,7], target=9 Constraints: 2<=n Run Submit", "nodes": [{"name": "Run", "role": "Button", "is_clickable": True, "bounds": {"center_x": 800, "center_y": 900}}]}},
+                # 2. observe_live_screen capture_screen (needs_vision=True)
+                {"status": "succeeded", "result": {"success": True, "base64": "ZmFrZQ=="}},
+                # 3. autofocus capture_screen for editor location
+                {"status": "succeeded", "result": {"success": True, "base64": "ZmFrZQ=="}},
+                # 4. click_point inside editor body (920, 460)
+                {"status": "succeeded", "result": {"success": True, "x": 920, "y": 460}},
+                # 5. select_all_type
+                {"status": "succeeded", "result": {"success": True}},
+                # 6. snap_after_type dump_tree
+                {"status": "succeeded", "result": {"success": True, "window_title": "Two Sum - LeetCode - Google Chrome", "visible_text": "Run Submit", "nodes": [{"name": "Run", "role": "Button", "is_clickable": True, "bounds": {"center_x": 800, "center_y": 900}}]}},
+                # 7. click Run
+                {"status": "succeeded", "result": {"success": True}},
+                # 8. snap_test dump_tree -> Accepted!
+                {"status": "succeeded", "result": {"success": True, "window_title": "Two Sum - LeetCode - Google Chrome", "visible_text": "Accepted\nRuntime: 2 ms", "nodes": []}},
+            ]
+        )
+        with patch("app.screen_intelligence.analyze_screen_with_vision", new=AsyncMock(return_value="Two Sum Python class Solution")), \
+             patch("app.screen_intelligence.call_vision_action_model", new=AsyncMock(return_value='{"action": "click_point", "x": 920, "y": 460}')), \
+             patch("app.screen_intelligence._call_text_llm", new=AsyncMock(return_value=(True, json.dumps({"code": "class Solution:\n    def twoSum(self, nums, target):\n        return [0, 1]", "time_complexity": "O(n)", "space_complexity": "O(n)", "summary": "Solved"})))):
+            solve_res = await run_coding_assistant(uid, "Solve this problem in Python", mode="solve", wants_submit=False, target_device="laptop", relay_manager=mock_relay, db_module=db)
+
+        assert solve_res["success"] is True
+        assert solve_res["tests_passed"] is True
+        # Confirm auto click_point happened before select_all_type
+        relayed_actions = [c.args[1]["payload"].get("action") for c in mock_relay.relay_command.call_args_list]
+        assert "click_point" in relayed_actions
+        assert relayed_actions.index("click_point") < relayed_actions.index("select_all_type")

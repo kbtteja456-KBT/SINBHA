@@ -16,6 +16,7 @@ Features:
 import os
 import time
 import json
+import hashlib
 import logging
 from typing import Dict, List, Optional, Tuple, Any
 
@@ -95,6 +96,7 @@ class LLMTelemetry:
         self.lockouts: Dict[str, float] = {}  # key -> timestamp
         self.lockout_reasons: Dict[str, str] = {}
         self.discovered_models: Dict[str, Tuple[float, List[str]]] = {}  # provider -> (timestamp, model_ids)
+        self._rr_cursors: Dict[str, int] = {}  # provider -> next round-robin key index
 
         # Usage today
         self.current_day_stamp = time.strftime("%Y-%m-%d")
@@ -121,6 +123,21 @@ class LLMTelemetry:
     def is_locked_out(self, target_key: str) -> bool:
         expiry = self.lockouts.get(target_key.lower(), 0.0)
         return time.time() < expiry
+
+    @staticmethod
+    def _key_lockout_id(api_key: str) -> str:
+        digest = hashlib.sha256((api_key or "").encode("utf-8", errors="ignore")).hexdigest()[:12]
+        return f"key:{digest}"
+
+    def mark_key_lockout(self, api_key: str, duration_seconds: float, reason: str = ""):
+        if not api_key:
+            return
+        self.mark_lockout(self._key_lockout_id(api_key), duration_seconds, reason)
+
+    def is_key_locked_out(self, api_key: str) -> bool:
+        if not api_key:
+            return False
+        return self.is_locked_out(self._key_lockout_id(api_key))
 
     def record_usage(
         self,
@@ -251,26 +268,69 @@ async def fetch_available_models_for_provider(provider_id: str, api_key: str, en
     return model_ids
 
 
+def _collect_provider_keys(base_env_name: str, placeholder: str) -> List[str]:
+    """
+    Collects all configured API keys for a provider from numbered env vars
+    (e.g. GROQ_API_KEY, GROQ_API_KEY2..10, GROQ_API_KEY_2..10) and comma-separated
+    *_KEYS lists without duplicates. Allows users to pool keys across accounts seamlessly.
+    """
+    raw_items: List[str] = []
+    primary = os.getenv(base_env_name, "").strip()
+    if primary:
+        raw_items.append(primary)
+    for n in range(2, 11):
+        for suffix in (str(n), f"_{n}"):
+            v = os.getenv(f"{base_env_name}{suffix}", "").strip()
+            if v:
+                raw_items.append(v)
+    multi = os.getenv(f"{base_env_name}S", "").strip()
+    if multi:
+        for part in multi.split(","):
+            p = part.strip()
+            if p:
+                raw_items.append(p)
+
+    seen = set()
+    clean: List[str] = []
+    for k in raw_items:
+        if not k or k == placeholder or k in seen:
+            continue
+        seen.add(k)
+        clean.append(k)
+    return clean
+
+
+def _rotate_healthy_keys(provider_name: str, keys: List[str]) -> List[str]:
+    """Filters out temporarily cooled-down keys and round-robins across healthy keys."""
+    if not keys:
+        return []
+    healthy = [k for k in keys if not telemetry.is_key_locked_out(k)]
+    if len(healthy) <= 1:
+        return healthy
+    idx = telemetry._rr_cursors.get(provider_name, 0) % len(healthy)
+    telemetry._rr_cursors[provider_name] = (idx + 1) % len(healthy)
+    return healthy[idx:] + healthy[:idx]
+
+
 def build_ordered_provider_chain(
     active_pref: Optional[str] = None,
     disabled_providers: Optional[List[str]] = None
 ) -> List[dict]:
     """
     Step C2.13 Item 2 & 3:
-    Builds the prioritized execution chain of providers.
+    Builds the prioritized execution chain across all healthy keys & providers.
     Order:
-    1. Primary (Groq)
-    2. Fallback 1: Google AI Studio (Gemini Flash)
-    3. Fallback 2: OpenRouter (Paid fallback)
-    4. Dev Local: (Optional, only allowed in non-production environments)
+    1. Dev Local (non-production only)
+    2. Groq pool (all healthy keys round-robined across separate quotas)
+    3. Google AI Studio pool (all healthy Gemini keys round-robined)
+    4. OpenRouter pool (all healthy OpenRouter keys)
     """
     disabled_set = set(d.lower() for d in (disabled_providers or []))
     chain = []
 
-    groq_key = os.getenv("GROQ_API_KEY", "").strip()
-    groq_key2 = os.getenv("GROQ_API_KEY2", "").strip()
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    openrouter_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    groq_keys = _collect_provider_keys("GROQ_API_KEY", "your_groq_api_key_here")
+    gemini_keys = _collect_provider_keys("GEMINI_API_KEY", "your_gemini_api_key_here")
+    openrouter_keys = _collect_provider_keys("OPENROUTER_API_KEY", "your_openrouter_api_key_here")
     dev_local_url = os.getenv("DEV_LLM_BASE_URL", "").strip()
 
     is_prod = is_production_environment()
@@ -290,64 +350,58 @@ def build_ordered_provider_chain(
                 "is_local": True
             })
 
-    # 2. Groq Primary (Key 1)
-    has_groq = bool(groq_key and groq_key != "your_groq_api_key_here")
+    # 2. Groq Pool (round-robin healthy keys, skipping globally locked provider/key2 tags)
     preferred_model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()
     if telemetry.is_locked_out(f"groq:{preferred_model}") or telemetry.is_locked_out(preferred_model):
         preferred_model = "openai/gpt-oss-20b" if "120b" in preferred_model else "openai/gpt-oss-120b"
-
-    if has_groq and "groq" not in disabled_set and not telemetry.is_locked_out("groq"):
-        chain.append({
-            "provider": "groq",
-            "api_key": groq_key,
-            "model": preferred_model,
-            "endpoint": "https://api.groq.com/openai/v1/chat/completions",
-            "supports_tools": True,
-            "reasoning_effort": "low" if "gpt-oss" in preferred_model.lower() else None
-        })
-
-    # 2b. Groq Secondary (Key 2: Additional 200,000 Tokens/Day Quota)
-    has_groq2 = bool(groq_key2 and groq_key2 != "your_groq_api_key_here")
     groq_model2 = os.getenv("GROQ_MODEL2", "").strip() or preferred_model
     if telemetry.is_locked_out(f"groq2:{groq_model2}") or telemetry.is_locked_out(f"groq:{groq_model2}") or telemetry.is_locked_out(groq_model2):
         groq_model2 = "openai/gpt-oss-20b" if "120b" in groq_model2 else "openai/gpt-oss-120b"
-    if has_groq2 and "groq" not in disabled_set and not telemetry.is_locked_out("groq2"):
-        chain.append({
-            "provider": "groq",
-            "api_key": groq_key2,
-            "model": groq_model2,
-            "endpoint": "https://api.groq.com/openai/v1/chat/completions",
-            "supports_tools": True,
-            "reasoning_effort": "low" if "gpt-oss" in groq_model2.lower() else None
-        })
 
-    # 3. Google AI Studio (Fallback 1)
-    has_gemini = bool(gemini_key and gemini_key != "your_gemini_api_key_here")
-    if has_gemini and "gemini" not in disabled_set and not telemetry.is_locked_out("gemini"):
+    if groq_keys and "groq" not in disabled_set and not telemetry.is_locked_out("groq"):
+        legacy_key2 = os.getenv("GROQ_API_KEY2", "").strip()
+        active_groq_keys = _rotate_healthy_keys("groq", groq_keys)
+        for idx, gkey in enumerate(active_groq_keys):
+            is_legacy_k2 = bool(legacy_key2 and gkey == legacy_key2)
+            if is_legacy_k2 and telemetry.is_locked_out("groq2"):
+                continue
+            mdl = groq_model2 if is_legacy_k2 else preferred_model
+            chain.append({
+                "provider": "groq",
+                "api_key": gkey,
+                "model": mdl,
+                "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+                "supports_tools": True,
+                "reasoning_effort": "low" if "gpt-oss" in mdl.lower() else None
+            })
+
+    # 3. Google AI Studio Pool (round-robin healthy Gemini keys)
+    if gemini_keys and "gemini" not in disabled_set and not telemetry.is_locked_out("gemini"):
         gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
         if gemini_model == "gemini-3.8-flash":
             gemini_model = "gemini-2.5-flash"
-        chain.append({
-            "provider": "gemini",
-            "api_key": gemini_key,
-            "model": gemini_model,
-            "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            "supports_tools": True,
-            "reasoning_effort": None
-        })
+        for gem_key in _rotate_healthy_keys("gemini", gemini_keys):
+            chain.append({
+                "provider": "gemini",
+                "api_key": gem_key,
+                "model": gemini_model,
+                "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "supports_tools": True,
+                "reasoning_effort": None
+            })
 
-    # 4. OpenRouter (Fallback 2 - Paid)
-    has_openrouter = bool(openrouter_key and openrouter_key != "your_openrouter_api_key_here")
-    if has_openrouter and "openrouter" not in disabled_set and not telemetry.is_locked_out("openrouter"):
+    # 4. OpenRouter Pool (round-robin healthy OpenRouter keys)
+    if openrouter_keys and "openrouter" not in disabled_set and not telemetry.is_locked_out("openrouter"):
         openrouter_model = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash").strip()
-        chain.append({
-            "provider": "openrouter",
-            "api_key": openrouter_key,
-            "model": openrouter_model,
-            "endpoint": "https://openrouter.ai/api/v1/chat/completions",
-            "supports_tools": True,
-            "reasoning_effort": None
-        })
+        for or_key in _rotate_healthy_keys("openrouter", openrouter_keys):
+            chain.append({
+                "provider": "openrouter",
+                "api_key": or_key,
+                "model": openrouter_model,
+                "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+                "supports_tools": True,
+                "reasoning_effort": None
+            })
 
     # If active preference specifies a single provider (and not 'auto')
     if active_pref and active_pref != "auto":

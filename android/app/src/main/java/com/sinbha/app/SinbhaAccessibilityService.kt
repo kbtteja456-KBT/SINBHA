@@ -2,6 +2,8 @@ package com.sinbha.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -494,13 +496,26 @@ class SinbhaAccessibilityService : AccessibilityService() {
             put("message", "Cannot type: no active window.")
         }
 
-        // Find editable node
+        // Find editable node (click/focus first so Chrome WebViews, Docs, & search boxes activate InputConnection)
         var editNode: AccessibilityNodeInfo? = null
         if (!targetField.isNullOrBlank()) {
-            editNode = findMatchingNode(rootNode, targetField.trim().lowercase())
+            val matched = findMatchingNode(rootNode, targetField.trim().lowercase())
+            if (matched != null) {
+                if (matched.isEditable) {
+                    editNode = matched
+                } else {
+                    performClickWithFallback(matched)
+                    matched.recycle()
+                    try { Thread.sleep(120L) } catch (_: InterruptedException) {}
+                }
+            }
         }
         if (editNode == null || !editNode.isEditable) {
-            editNode = findFocusedOrFirstEditable(rootNode)
+            val freshRoot = rootInActiveWindow ?: rootNode
+            editNode = findFocusedOrFirstEditable(freshRoot)
+            if (editNode == null) {
+                editNode = findLargestInputLikeNode(freshRoot)
+            }
         }
 
         if (editNode == null) {
@@ -523,10 +538,12 @@ class SinbhaAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Focus target editor first
-        try {
-            editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        } catch (_: Exception) {}
+        // Ensure node is clicked/focused before typing so soft InputConnection wakes cleanly
+        if (!editNode.isFocused) {
+            performClickWithFallback(editNode)
+            try { editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+            try { Thread.sleep(110L) } catch (_: InterruptedException) {}
+        }
 
         if (replaceAll) {
             val existingLen = editNode.text?.length ?: 0
@@ -544,7 +561,13 @@ class SinbhaAccessibilityService : AccessibilityService() {
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val typed = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        var typed = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+
+        // WebView / Chrome / Docs / Editor fallback: Clipboard + ACTION_PASTE on main Looper
+        if (!typed) {
+            typed = pasteViaClipboardOnMainThread(editNode, text, replaceAll)
+        }
+
         if (typed && submitEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
@@ -561,6 +584,89 @@ class SinbhaAccessibilityService : AccessibilityService() {
             put("chars_typed", text.length)
             put("verified_text_length", currentVal.length)
             put("message", if (typed) "Typed text successfully" else "Failed to set text on input field")
+        }
+    }
+
+    private fun pasteViaClipboardOnMainThread(editNode: AccessibilityNodeInfo, text: String, replaceAll: Boolean): Boolean {
+        val latch = CountDownLatch(1)
+        var ok = false
+        mainHandler.post {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                if (cm != null) {
+                    val prevClip = cm.primaryClip
+                    cm.setPrimaryClip(ClipData.newPlainText("sinbha_type", text))
+                    if (replaceAll) {
+                        val existingLen = editNode.text?.length ?: 0
+                        if (existingLen > 0) {
+                            val selArgs = Bundle().apply {
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, existingLen)
+                            }
+                            editNode.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                        }
+                    }
+                    ok = editNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    if (prevClip != null) {
+                        mainHandler.postDelayed({
+                            try { cm.setPrimaryClip(prevClip) } catch (_: Exception) {}
+                        }, 180L)
+                    }
+                }
+            } catch (_: Exception) {
+                ok = false
+            } finally {
+                latch.countDown()
+            }
+        }
+        try { latch.await(1500, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+        return ok
+    }
+
+    private fun findLargestInputLikeNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val cls = node.className?.toString()?.lowercase() ?: ""
+        if (node.isVisibleToUser && !node.isPassword && (node.isEditable || cls.contains("edittext"))) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findLargestInputLikeNode(child)
+            if (found != null) return found
+            child.recycle()
+        }
+        return null
+    }
+
+    fun pressKeyAction(keys: String): JSONObject {
+        val clean = keys.trim().lowercase()
+        return when (clean) {
+            "back", "escape" -> pressBack()
+            "home" -> pressHome()
+            "enter" -> {
+                var ok = false
+                val rootNode = rootInActiveWindow
+                if (rootNode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val editNode = findFocusedOrFirstEditable(rootNode)
+                    if (editNode != null) {
+                        ok = editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                        editNode.recycle()
+                    }
+                }
+                rootNode?.recycle()
+                JSONObject().apply {
+                    put("success", ok)
+                    put("action", "press_keys")
+                    put("keys", clean)
+                    put("message", if (ok) "Pressed Enter" else "Could not trigger Enter on active field")
+                }
+            }
+            else -> JSONObject().apply {
+                put("success", false)
+                put("action", "press_keys")
+                put("keys", clean)
+                put("error", "UNSUPPORTED_ANDROID_KEY")
+                put("message", "Key '$clean' is not supported directly on Android; use enter, back, or home.")
+            }
         }
     }
 
@@ -836,7 +942,7 @@ class SinbhaAccessibilityService : AccessibilityService() {
         )
 
         try {
-            latch.await(3000, TimeUnit.MILLISECONDS)
+            latch.await(4500, TimeUnit.MILLISECONDS)
         } catch (e: InterruptedException) {
             return result.apply {
                 put("success", false)

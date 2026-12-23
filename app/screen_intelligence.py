@@ -1194,6 +1194,69 @@ async def run_coding_assistant(
             if time_comp or space_comp:
                 last_explanation += f"\nTime: {time_comp} | Auxiliary Space: {space_comp}"
 
+            # Automatically locate & focus the coding editor area before entering code (no manual cursor needed)
+            if attempt == 1:
+                raw_nodes = (snap.get("raw_tree") or {}).get("nodes") or []
+                editor_node = None
+                has_any_editable = False
+                for n in raw_nodes:
+                    if not isinstance(n, dict) or n.get("is_password"):
+                        continue
+                    role_low = str(n.get("role") or "").lower()
+                    name_low = str(n.get("name") or "").lower()
+                    val_low = str(n.get("value") or "").lower()
+                    is_ed = bool(n.get("is_editable")) or role_low in ("edit", "document")
+                    if is_ed:
+                        has_any_editable = True
+                    if any(bad in name_low for bad in ("address", "search", "url bar", "omnibox")):
+                        continue
+                    bounds = n.get("bounds") or {}
+                    cx = int(bounds.get("center_x") or -1)
+                    cy = int(bounds.get("center_y") or -1)
+                    if cx > 0 and cy > 0 and (
+                        "class solution" in val_low
+                        or "def " in val_low
+                        or (is_ed and any(k in name_low for k in ("code", "editor", "solution", "script")))
+                    ):
+                        editor_node = (cx, cy)
+                        break
+
+                if editor_node:
+                    click_act = "tap_coordinates" if dev_res["is_phone"] else "click_point"
+                    await _dispatch_device_ui_action(
+                        user_id, dev_res, relay_manager,
+                        {"action": click_act, "x": editor_node[0], "y": editor_node[1]},
+                        timeout=6.0,
+                    )
+                    await asyncio.sleep(0.14)
+                elif (not has_any_editable) and (not dev_res["is_phone"]):
+                    # Chrome Monaco/CodeMirror editors often omit UIA Edit bounds; locate editor via ephemeral vision
+                    ephem_b64 = snap.get("_ephemeral_b64")
+                    if not ephem_b64:
+                        cap_ed = await _dispatch_device_ui_action(
+                            user_id, dev_res, relay_manager, {"action": "capture_screen"}, timeout=10.0
+                        )
+                        if cap_ed.get("success") and cap_ed.get("base64"):
+                            ephem_b64 = cap_ed["base64"]
+                    if ephem_b64:
+                        v_click_raw = await call_vision_action_model(
+                            "Click directly inside the editable code editor area where starter code like 'class Solution', 'def ', or editor line numbers 1, 2 appear (NOT the problem description, NOT the Chrome address bar).",
+                            ephem_b64,
+                            snap.get("raw_tree") or {},
+                            [],
+                        )
+                        v_parsed = _extract_json_object_no_regex(v_click_raw or "") if v_click_raw else None
+                        if isinstance(v_parsed, dict) and v_parsed.get("action") == "click_point":
+                            vx = int(v_parsed.get("x") or -1)
+                            vy = int(v_parsed.get("y") or -1)
+                            if vx > 0 and vy > 0:
+                                await _dispatch_device_ui_action(
+                                    user_id, dev_res, relay_manager,
+                                    {"action": "click_point", "x": vx, "y": vy},
+                                    timeout=6.0,
+                                )
+                                await asyncio.sleep(0.18)
+
             # Enter code into active editor on target device cleanly (replace_all=True, submit_enter=False)
             invalidate_screen_cache(user_id, dev_res["device_kind"])
             type_res = await _dispatch_device_ui_action(
@@ -1236,6 +1299,7 @@ async def run_coding_assistant(
                     if cand_btn.lower() in vis_ctrl_low:
                         run_target = cand_btn
                         break
+                run_dispatched = False
                 if run_target:
                     act_click_name = "tap_element" if dev_res["is_phone"] else "click_element"
                     await _dispatch_device_ui_action(
@@ -1245,6 +1309,30 @@ async def run_coding_assistant(
                         {"action": act_click_name, "target": run_target},
                         timeout=8.0,
                     )
+                    run_dispatched = True
+                elif not dev_res["is_phone"]:
+                    cap_run = await _dispatch_device_ui_action(
+                        user_id, dev_res, relay_manager, {"action": "capture_screen"}, timeout=10.0
+                    )
+                    if cap_run.get("success") and cap_run.get("base64"):
+                        v_run_raw = await call_vision_action_model(
+                            "Click the 'Run' or 'Run Code' test button (NOT the green Submit button).",
+                            cap_run["base64"],
+                            snap.get("raw_tree") or {},
+                            [],
+                        )
+                        v_run = _extract_json_object_no_regex(v_run_raw or "") if v_run_raw else None
+                        if isinstance(v_run, dict) and v_run.get("action") == "click_point":
+                            rx = int(v_run.get("x") or -1)
+                            ry = int(v_run.get("y") or -1)
+                            if rx > 0 and ry > 0:
+                                await _dispatch_device_ui_action(
+                                    user_id, dev_res, relay_manager,
+                                    {"action": "click_point", "x": rx, "y": ry},
+                                    timeout=6.0,
+                                )
+                                run_dispatched = True
+                if run_dispatched:
                     await asyncio.sleep(2.2)
                     invalidate_screen_cache(user_id, dev_res["device_kind"])
                     snap_test = await observe_live_screen(
@@ -1535,9 +1623,16 @@ async def run_general_screen_task(
                     "message": summary,
                 }
 
-            # Gate sensitive side-effect verbs
-            target_str = f"{chosen.get('target', '')} {chosen.get('text', '')}".lower()
-            if not already_confirmed and any(v in target_str or v in act_type for v in GATED_ACTION_VERBS):
+            # Gate genuinely irreversible side-effect verbs (whole-word tokens to avoid false positives)
+            target_tokens = set(
+                f"{chosen.get('target', '')} {chosen.get('text', '')}"
+                .lower()
+                .replace("-", " ")
+                .replace("_", " ")
+                .replace(".", " ")
+                .split()
+            )
+            if not already_confirmed and any(v in target_tokens for v in GATED_ACTION_VERBS):
                 return {
                     "success": False,
                     "status": "action_gated",
