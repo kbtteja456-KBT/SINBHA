@@ -670,7 +670,8 @@ async function safeTypeInput(payload) {
   const { text, pressEnter } = validation;
   const selectAll = Boolean(payload && typeof payload === 'object' && (payload.selectAll || payload.replace_all));
   const targetHint = (payload && typeof payload === 'object' && payload.target) ? String(payload.target).trim() : '';
-  const previousClipboard = clipboard.readText();
+  const hasClipboard = clipboard && typeof clipboard.readText === 'function' && typeof clipboard.writeText === 'function';
+  const previousClipboard = hasClipboard ? clipboard.readText() : '';
 
   // Focus intended non-SINBHA target window once before typing so text lands across any open app/editor
   let fgTitle = (payload && typeof payload === 'object' && payload.foregroundTitleHint) ? String(payload.foregroundTitleHint).trim() : '';
@@ -686,13 +687,25 @@ async function safeTypeInput(payload) {
     };
   }
 
-  // Click matching Edit/Document input box if explicitly targeted
+  // Click matching Edit/Document input box if explicitly targeted (never hijack Chrome address bar unless asked)
   if (targetHint) {
     const tree = await dumpDesktopUiTree();
     if (tree.success && Array.isArray(tree.nodes)) {
       const lowT = targetHint.toLowerCase();
-      const match = tree.nodes.find((n) => String(n.name || '').toLowerCase().includes(lowT) || String(n.role || '').toLowerCase() === 'edit' || String(n.role || '').toLowerCase() === 'document');
-      if (match && match.bounds && match.bounds.center_x >= 0 && match.bounds.center_y >= 0 && !match.is_password) {
+      const isBrowserBar = (n) => {
+        const nm = String(n.name || '').toLowerCase();
+        const aid = String(n.automation_id || '').toLowerCase();
+        return nm.includes('address and search bar') || nm.includes('search or enter address') || aid.includes('omnibox') || aid.includes('url_bar');
+      };
+      const nonPwd = tree.nodes.filter((n) => !n.is_password && n.bounds && n.bounds.center_x > 0 && n.bounds.center_y > 0);
+      let match = nonPwd.find((n) => String(n.name || '').toLowerCase().includes(lowT) && !isBrowserBar(n));
+      if (!match) {
+        match = nonPwd.find((n) => String(n.name || '').toLowerCase().includes(lowT));
+      }
+      if (!match && !lowT.includes('address') && !lowT.includes('url')) {
+        match = nonPwd.find((n) => String(n.role || '').toLowerCase() === 'document' || (String(n.role || '').toLowerCase() === 'edit' && !isBrowserBar(n)));
+      }
+      if (match) {
         await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
         await new Promise((r) => setTimeout(r, 75));
       }
@@ -702,7 +715,18 @@ async function safeTypeInput(payload) {
   const isForegroundVerified = Boolean(fgTitle);
 
   if (text) {
-    clipboard.writeText(text);
+    if (hasClipboard) {
+      clipboard.writeText(text);
+    } else {
+      await new Promise((resolve) => {
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', '$inputText = [Console]::In.ReadToEnd(); Set-Clipboard -Value $inputText'],
+          { shell: false, windowsHide: true },
+          () => resolve()
+        ).stdin.end(text);
+      });
+    }
   }
 
   const pasteToken = text ? '^v' : '';
@@ -731,10 +755,12 @@ async function safeTypeInput(payload) {
   });
 
   // Restore previous clipboard shortly after paste completes
-  try {
-    await new Promise(r => setTimeout(r, 120));
-    clipboard.writeText(previousClipboard || '');
-  } catch (e) {}
+  if (hasClipboard) {
+    try {
+      await new Promise(r => setTimeout(r, 120));
+      clipboard.writeText(previousClipboard || '');
+    } catch (e) {}
+  }
 
   if (!execRes.success) {
     return execRes;
@@ -1910,8 +1936,43 @@ async function safeDesktopScreenAction(payload) {
   if (action === 'open_app') {
     return safeLaunchDesktopApp(p.package || p.app || p.target || p.text || '');
   }
+  if (action === 'open_url') {
+    return openUrlWithBrowser(p.url || p.target || p.text || '', p.browser || 'default');
+  }
   if (action === 'open_settings') {
     return safeOpenSettings(p.page || p.target || 'settings');
+  }
+
+  const knownInteractiveActions = new Set([
+    'type_text', 'select_all_type', 'press_keys',
+    'scroll', 'scroll_forward', 'scroll_backward',
+    'press_back', 'click_point', 'tap_coordinates',
+    'click_element', 'tap_element'
+  ]);
+  if (!knownInteractiveActions.has(action)) {
+    return { success: false, error: `Unsupported desktop_screen_action: ${action}` };
+  }
+
+  // Validate action arguments BEFORE focusing/touching the active window
+  if (action === 'click_point' || action === 'tap_coordinates') {
+    const cx = Number(p.x);
+    const cy = Number(p.y);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || cx < 0 || cy < 0) {
+      return { success: false, error: `Invalid screen coordinates: (${p.x}, ${p.y})` };
+    }
+  }
+  if (action === 'type_text' || action === 'select_all_type') {
+    const vType = validateTypeInputPayload({
+      text: p.text || '',
+      target: p.target || '',
+      press_enter: Boolean(p.press_enter || p.submit_enter),
+    });
+    if (!vType.valid) {
+      return { success: false, error: vType.error };
+    }
+  }
+  if ((action === 'click_element' || action === 'tap_element') && !String(p.target || '').trim()) {
+    return { success: false, error: 'Missing target element name' };
   }
 
   // Validate active target window safety + bring target window forward in a single PowerShell call
@@ -1958,16 +2019,13 @@ async function safeDesktopScreenAction(payload) {
   }
   if (action === 'click_element' || action === 'tap_element') {
     const target = String(p.target || '').trim();
-    if (!target) {
-      return { success: false, error: 'Missing target element name' };
-    }
     const tree = await dumpDesktopUiTree();
     if (!tree.success) return tree;
     const nodes = tree.nodes || [];
     const lowTarget = target.toLowerCase();
-    let match = nodes.find((n) => String(n.name || '').trim().toLowerCase() === lowTarget);
+    let match = nodes.find((n) => String(n.name || '').trim().toLowerCase() === lowTarget && n.bounds && n.bounds.center_x > 0);
     if (!match) {
-      match = nodes.find((n) => String(n.name || '').toLowerCase().includes(lowTarget));
+      match = nodes.find((n) => String(n.name || '').toLowerCase().includes(lowTarget) && n.bounds && n.bounds.center_x > 0);
     }
     if (!match || !match.bounds) {
       return { success: false, error: 'ELEMENT_NOT_FOUND', message: `Element '${target}' not found in '${tree.window_title}'.` };

@@ -1092,3 +1092,12 @@ class TestScreenIntelligenceAndCodingAssistant:
         # Second regular check same day must NOT duplicate
         fired_again = await run_due_briefings_for_user(uid, db_module=db, relay_manager=mock_relay, force_run_now=False)
         assert fired_again == []
+
+    def test_cross_device_open_url_and_desktop_url_bar_guard_contracts(self):
+        kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
+        assert '"open_url" ->' in kt
+        assert '"open_settings" ->' in kt
+        sec = Path("electron/command_security.js").read_text(encoding="utf-8")
+        assert "if (action === 'open_url')" in sec
+        assert "isBrowserBar" in sec
+        assert "hasClipboard" in sec

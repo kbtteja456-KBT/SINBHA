@@ -917,6 +917,24 @@ class SinbhaCompanionService : Service() {
                             "press_back" -> s.pressBack()
                             "press_home" -> s.pressHome()
                             "open_app" -> s.openAppByPackage(pkg.ifEmpty { target })
+                            "open_url" -> {
+                                val uStr = payload.optString("url", target)
+                                val lr = SinbhaAppLauncher.launchFromPayload(applicationContext, JSONObject().put("url", uStr))
+                                JSONObject().apply {
+                                    put("success", lr.success)
+                                    put("url", uStr)
+                                    if (!lr.success) put("error", lr.error ?: "OPEN_URL_FAILED")
+                                }
+                            }
+                            "open_settings" -> {
+                                val pStr = payload.optString("page", target.ifEmpty { "settings" })
+                                val lr = SinbhaAppLauncher.openSettingsPage(applicationContext, pStr)
+                                JSONObject().apply {
+                                    put("success", lr.success)
+                                    put("page", pStr)
+                                    if (!lr.success) put("error", lr.error ?: "OPEN_SETTINGS_FAILED")
+                                }
+                            }
                             "capture_screen" -> s.captureScreenBase64()
                             "media_control", "media_play_pause" -> s.performMediaAction(mediaCmd)
                             else -> JSONObject().apply {
