@@ -1394,20 +1394,131 @@ async def run_coding_assistant(
             )
         )
 
-        # Submit Gate: NEVER submit automatically even if user said "Solve and submit"!
-        if wants_submit or (struct.get("has_submit_button") and "submit" in (goal or "").lower()):
+        # Submit directly ONLY when user explicitly requested submission (or confirmed it); otherwise stop cleanly after tests
+        explicit_submit_requested = wants_submit or already_confirmed_submit or ("submit" in (goal or "").lower())
+        if explicit_submit_requested:
+            submitted = False
+            submit_verdict = ""
+            submit_accepted = False
+
+            act_click_name = "tap_element" if dev_res["is_phone"] else "click_element"
+            submit_res = await _dispatch_device_ui_action(
+                user_id,
+                dev_res,
+                relay_manager,
+                {"action": act_click_name, "target": "Submit"},
+                timeout=8.0,
+            )
+            submit_dispatched = bool(submit_res.get("success"))
+            if not submit_dispatched and not dev_res["is_phone"]:
+                cap_sub = await _dispatch_device_ui_action(
+                    user_id, dev_res, relay_manager, {"action": "capture_screen"}, timeout=10.0
+                )
+                if cap_sub.get("success") and cap_sub.get("base64"):
+                    v_sub_raw = await call_vision_action_model(
+                        "Click the green 'Submit' button to submit the coding solution (NOT Run Code).",
+                        cap_sub["base64"],
+                        snap.get("raw_tree") or {},
+                        [],
+                    )
+                    v_sub = _extract_json_object_no_regex(v_sub_raw or "") if v_sub_raw else None
+                    if isinstance(v_sub, dict) and v_sub.get("action") == "click_point":
+                        sx = int(v_sub.get("x") or -1)
+                        sy = int(v_sub.get("y") or -1)
+                        if sx > 0 and sy > 0:
+                            pt_res = await _dispatch_device_ui_action(
+                                user_id,
+                                dev_res,
+                                relay_manager,
+                                {"action": "click_point", "x": sx, "y": sy},
+                                timeout=6.0,
+                            )
+                            submit_dispatched = bool(pt_res.get("success"))
+
+            if submit_dispatched:
+                submitted = True
+                await asyncio.sleep(2.4)
+                invalidate_screen_cache(user_id, dev_res["device_kind"])
+                snap_sub = await observe_live_screen(
+                    user_id,
+                    dev_res,
+                    relay_manager,
+                    allow_cache=False,
+                    vision_question=None,
+                )
+                sub_struct = (snap_sub.get("structured") or {}) if snap_sub.get("success") else {}
+                sub_vis = (
+                    (sub_struct.get("visible_text") or "")
+                    + "\n"
+                    + (sub_struct.get("error_output") or "")
+                    + "\n"
+                    + (snap_sub.get("vision_summary") or "")
+                ).lower()
+                has_sub_verdict = any(
+                    kw in sub_vis
+                    for kw in (
+                        "accepted", "all test cases passed", "correct answer",
+                        "wrong answer", "runtime error", "compile error",
+                        "time limit", "memory limit", "failed",
+                    )
+                )
+                if not has_sub_verdict and not dev_res["is_phone"]:
+                    snap_sub_vis = await observe_live_screen(
+                        user_id,
+                        dev_res,
+                        relay_manager,
+                        allow_cache=False,
+                        vision_question="Read the submission result after clicking Submit (Accepted, Wrong Answer, Runtime Error, Time Limit, etc.)",
+                    )
+                    if snap_sub_vis.get("success"):
+                        snap_sub = snap_sub_vis
+                        sub_struct = snap_sub.get("structured") or {}
+                        sub_vis = (
+                            (sub_struct.get("visible_text") or "")
+                            + "\n"
+                            + (sub_struct.get("error_output") or "")
+                            + "\n"
+                            + (snap_sub.get("vision_summary") or "")
+                        ).lower()
+                if snap_sub.get("success"):
+                    if any(ok_w in sub_vis for ok_w in ("accepted", "all test cases passed", "correct answer")):
+                        submit_accepted = True
+                        submit_verdict = "Accepted!"
+                    elif any(err_w in sub_vis for err_w in ("wrong answer", "runtime error", "compile error", "time limit", "memory limit", "failed")):
+                        submit_verdict = (sub_struct.get("error_output") or snap_sub.get("vision_summary") or sub_struct.get("visible_text") or "")[:240]
+                    else:
+                        submit_verdict = (snap_sub.get("vision_summary") or "Submitted — check screen for final platform verdict.")[:240]
+                return {
+                    "success": True,
+                    "status": "submitted",
+                    "submitted": submitted,
+                    "accepted": submit_accepted,
+                    "needs_user_confirmation": False,
+                    "requires_confirmation": False,
+                    "pending_submit": False,
+                    "tests_passed": tests_passed or submit_accepted,
+                    "tests_verified": tests_verified,
+                    "target_device": dev_res["device_name"],
+                    "device_kind": dev_res["device_kind"],
+                    "latency": {"total_ms": int((time.time() - t0) * 1000)},
+                    "message": (
+                        f"Submitted {chosen_lang} solution on {dev_res['device_name']}. Verdict: {submit_verdict or 'Submitted'}\n{last_explanation}"
+                    ).strip(),
+                }
+
             return {
-                "success": True,
-                "status": "ready_for_submit_confirmation",
-                "needs_user_confirmation": True,
-                "requires_confirmation": True,
-                "pending_submit": True,
+                "success": False,
+                "status": "submit_button_not_found",
+                "submitted": False,
+                "needs_user_confirmation": False,
+                "requires_confirmation": False,
+                "pending_submit": False,
                 "tests_passed": tests_passed,
                 "tests_verified": tests_verified,
                 "target_device": dev_res["device_name"],
                 "device_kind": dev_res["device_kind"],
                 "latency": {"total_ms": int((time.time() - t0) * 1000)},
-                "message": f"Solution entered on {dev_res['device_name']}. {test_status_line}\n{last_explanation}\n\nReady to click Submit — please confirm below before submitting.",
+                "message": f"Entered solution on {dev_res['device_name']}. {test_status_line}\nCould not locate the Submit button automatically — please click Submit on screen.",
             }
 
         return {
@@ -1471,6 +1582,52 @@ def _screen_matches_nav_target(nav_target: str, app_or_window: str, url: str) ->
     return bool(tokens) and all(t in hay for t in tokens)
 
 
+def _build_safe_form_profile(user_id: int, db_module=None, extra_profile: Optional[str] = None) -> str:
+    """Builds non-sensitive profile text (name, email, remembered facts) for filling forms/job applications."""
+    if extra_profile and extra_profile.strip():
+        return extra_profile.strip()[:1800]
+    db_mod = db_module or db
+    parts: List[str] = []
+    if db_mod:
+        try:
+            disp_name = db_mod.get_user_display_name(user_id) if hasattr(db_mod, "get_user_display_name") else ""
+            if disp_name:
+                parts.append(f"Name: {disp_name}")
+        except Exception:
+            pass
+        try:
+            facts = db_mod.get_all_facts(user_id) if hasattr(db_mod, "get_all_facts") else []
+            blocked_kw = ("password", "passcode", "passwd", "secret", "otp", "pin ", "cvv", "card number", "api key", "token")
+            for f in (facts or [])[:20]:
+                txt = str(f.get("fact") if isinstance(f, dict) else f).strip()
+                if txt and not any(bk in txt.lower() for bk in blocked_kw):
+                    parts.append(f"- {txt}")
+        except Exception:
+            pass
+    return "\n".join(parts)[:1800]
+
+
+def _record_job_application_update(user_id: int, goal: str, summary: str, status: str, db_module=None) -> None:
+    """Stores honest job/internship application status updates in user_settings."""
+    db_mod = db_module or db
+    if not db_mod or not hasattr(db_mod, "get_setting") or not hasattr(db_mod, "set_setting"):
+        return
+    try:
+        raw = db_mod.get_setting(user_id, "job_applications_log", "[]")
+        entries = json.loads(raw) if raw else []
+        if not isinstance(entries, list):
+            entries = []
+        entries.insert(0, {
+            "goal": goal[:180],
+            "summary": summary[:300],
+            "status": status,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        })
+        db_mod.set_setting(user_id, "job_applications_log", json.dumps(entries[:30]))
+    except Exception:
+        pass
+
+
 async def run_general_screen_task(
     user_id: int,
     goal: str,
@@ -1481,11 +1638,12 @@ async def run_general_screen_task(
     already_confirmed: bool = False,
     max_steps: int = 12,
     source_device_id: Optional[str] = None,
+    user_profile_context: Optional[str] = None,
 ) -> dict:
     """
     Executes general-purpose interactive UI tasks on the selected device
     following OBSERVE -> PLAN -> ACT -> VERIFY -> REPLAN -> REPORT.
-    Sensitive actions (send/post/submit/buy/pay/delete/install/share) pause for explicit confirmation.
+    Respects user-requested submissions while strictly gating destructive/financial actions and CAPTCHAs.
     """
     t0 = time.time()
     dev_res = resolve_screen_target_device(
@@ -1495,6 +1653,14 @@ async def run_general_screen_task(
     if not dev_res.get("ok"):
         return {"success": False, "error": dev_res.get("error"), "message": dev_res.get("message")}
 
+    goal_low = f" {(goal or '').lower()} "
+    is_form_or_job = any(w in goal_low for w in (" form", "fill ", "apply", "job", "internship", "application"))
+    effective_max_steps = max(max_steps, 18) if is_form_or_job else max_steps
+    profile_text = _build_safe_form_profile(user_id, db_module=db_module, extra_profile=user_profile_context) if is_form_or_job else ""
+    explicit_submit_goal = already_confirmed or any(
+        w in goal_low for w in (" submit ", " apply ", " apply for ", " fill and submit ", " register ")
+    )
+
     task_tok = begin_active_screen_task(user_id)
     step_history: List[dict] = []
     timings = {"observe_ms": 0, "plan_ms": 0, "act_ms": 0, "verify_ms": 0}
@@ -1503,7 +1669,7 @@ async def run_general_screen_task(
 
     latest_verified_snap = None
     try:
-        for step in range(1, max_steps + 1):
+        for step in range(1, effective_max_steps + 1):
             if is_screen_task_cancelled(user_id, task_tok, db_module):
                 return {
                     "success": False,
@@ -1580,6 +1746,11 @@ async def run_general_screen_task(
                     f"GOAL: {goal}\n"
                     f"CURRENT APP/WINDOW: {struct['app_or_window']}\n"
                     + (f"URL: {struct['url']}\n" if struct["url"] else "")
+                    + (
+                        f"USER PROFILE FOR FORM/JOB FILLING (use only accurate facts; NEVER enter passwords/OTPs/cards; if CAPTCHA/human-check/login wall appears, finish & tell user honestly):\n{profile_text}\n\n"
+                        if profile_text
+                        else ""
+                    )
                     + prev_ctx
                     + (f"STEPS SO FAR (replan if UI changed unexpectedly): {hist_str}\n" if hist_str else "")
                     + (f"VISION SUMMARY:\n{snap['vision_summary']}\n\n" if snap.get("vision_summary") else "")
@@ -1612,6 +1783,8 @@ async def run_general_screen_task(
             if act_type == "finished":
                 summary = chosen.get("summary") or f"Completed '{goal}' on {dev_res['device_name']} ({struct['app_or_window']})."
                 update_screen_session(user_id, dev_res["device_kind"], struct["app_or_window"], goal, f"finished: {summary}")
+                if is_form_or_job:
+                    _record_job_application_update(user_id, goal, summary, "completed", db_module=db_module)
                 timings["total_ms"] = int((time.time() - t0) * 1000)
                 return {
                     "success": True,
@@ -1623,7 +1796,7 @@ async def run_general_screen_task(
                     "message": summary,
                 }
 
-            # Gate genuinely irreversible side-effect verbs (whole-word tokens to avoid false positives)
+            # Gate genuinely irreversible side-effect verbs (allow explicit user-requested submit/apply forms, NEVER buy/pay/delete/remove/transfer)
             target_tokens = set(
                 f"{chosen.get('target', '')} {chosen.get('text', '')}"
                 .lower()
@@ -1632,7 +1805,12 @@ async def run_general_screen_task(
                 .replace(".", " ")
                 .split()
             )
-            if not already_confirmed and any(v in target_tokens for v in GATED_ACTION_VERBS):
+            active_gated = set(GATED_ACTION_VERBS)
+            if explicit_submit_goal:
+                active_gated.discard("submit")
+                active_gated.discard("send")
+                active_gated.discard("post")
+            if not already_confirmed and any(v in target_tokens for v in active_gated):
                 return {
                     "success": False,
                     "status": "action_gated",
@@ -1724,7 +1902,7 @@ async def run_general_screen_task(
             "status": "max_steps_exceeded",
             "target_device": dev_res["device_name"],
             "step_log": step_history,
-            "message": f"Reached {max_steps} steps on {dev_res['device_name']} without finishing '{goal}'.",
+            "message": f"Reached {effective_max_steps} steps on {dev_res['device_name']} without finishing '{goal}'.",
         }
     finally:
         cancel_active_screen_task(user_id)
@@ -1770,6 +1948,50 @@ async def try_fast_local_command(
         if stripped.endswith(suffix):
             stripped = stripped[: -len(suffix)].strip()
             break
+
+    # Fast-path direct Android phone call (ZERO regexes): "call pranith", "dial 9876543210", "make a call to mom"
+    call_query = ""
+    for prefix in ("call ", "dial ", "phone ", "ring up ", "make a call to ", "please call "):
+        if stripped.startswith(prefix):
+            call_query = stripped[len(prefix):].strip()
+            break
+    if call_query and len(call_query.split()) <= 5 and call_query not in ("it", "him", "her", "them", "back", "now"):
+        db_mod = db_module or db
+        if getattr(db_mod, "is_sqlite", False):
+            phone_dev = resolve_screen_target_device(
+                user_id, "phone", relay_manager, db_module=db_mod,
+                source_device=source_device, source_device_id=source_device_id
+            )
+        else:
+            phone_dev = await asyncio.to_thread(
+                resolve_screen_target_device,
+                user_id, "phone", relay_manager, db_mod, source_device, source_device_id
+            )
+        if phone_dev.get("ok"):
+            ctx = {
+                "db": db_mod,
+                "relay_manager": relay_manager,
+                "raw_user_devices": [phone_dev["device"]],
+                "source_device": source_device,
+                "source_device_id": source_device_id,
+            }
+            from app.agent_tools import handle_call_phone
+            t_call = time.time()
+            res = await handle_call_phone(user_id, {"contact": call_query}, ctx)
+            elapsed_ms = int((time.time() - t_call) * 1000)
+            return {
+                "reply": res.get("message") or f"Calling {call_query}.",
+                "fast_path": True,
+                "action_receipt": {
+                    "status": res.get("status") or ("succeeded" if res.get("success") else "failed"),
+                    "device": phone_dev["device_name"],
+                    "route": "fast_local_call",
+                    "evidence": res.get("message") or "",
+                    "tool": "call_phone",
+                    "elapsed_ms": elapsed_ms,
+                },
+                "trace": {"fast_path": True, "elapsed_ms": elapsed_ms},
+            }
 
     # Fast-path deterministic app & settings launches (ZERO regexes, avoids LLM round-trip)
     if stripped.startswith("open "):

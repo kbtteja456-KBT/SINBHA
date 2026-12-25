@@ -1,6 +1,8 @@
 package com.sinbha.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
@@ -8,6 +10,8 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.JSObject
 
@@ -27,6 +31,8 @@ class MainActivity : BridgeActivity() {
             SinbhaCompanionService.start(this)
             OverlayBirdService.startIdle(this)
         } catch (e: Exception) {}
+
+        ensureCallingPermissionsOnce()
 
         // Security Requirement 6: Disable WebView remote debugging in production release builds
         if (!BuildConfig.DEBUG) {
@@ -125,5 +131,23 @@ class MainActivity : BridgeActivity() {
             }
             bridge?.triggerWindowJSEvent("sinbha:openTaskChat", eventData.toString())
         }
+    }
+
+    private fun ensureCallingPermissionsOnce() {
+        try {
+            val perms = arrayOf(
+                Manifest.permission.CALL_PHONE,
+                Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_CALL_LOG
+            )
+            val missing = perms.filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) return
+            val uiPrefs = getSharedPreferences("sinbha_ui_prefs", MODE_PRIVATE)
+            if (uiPrefs.getBoolean("call_perms_prompted_v82", false)) return
+            uiPrefs.edit().putBoolean("call_perms_prompted_v82", true).apply()
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 2082)
+        } catch (_: Exception) {}
     }
 }

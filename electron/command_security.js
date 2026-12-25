@@ -1521,7 +1521,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
           }
           if ($rawDoc) {
             $cleanDoc = [WinScreen]::Clean($rawDoc, 3000)
-            if ($cleanDoc.Length -gt 0 -and $visLines.Count -lt 180) {
+            if ($cleanDoc.Length -gt 0 -and $visLines.Count -lt 240) {
               [void]$visLines.Add($cleanDoc)
             }
           }
@@ -1531,7 +1531,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
       # 2) Walk controls & visible text lines
       $cond = [System.Windows.Automation.Automation]::ControlViewCondition
       $walker = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-      $maxScan = [Math]::Min($walker.Count, 420)
+      $maxScan = [Math]::Min($walker.Count, 540)
       for ($i = 0; $i -lt $maxScan; $i++) {
         $el = $walker.Item($i)
         if ($null -eq $el) { continue }
@@ -1576,9 +1576,9 @@ if ($hwnd -ne [IntPtr]::Zero) {
           $cx = [int]($rect.Left + ($rect.Width / 2))
           $cy = [int]($rect.Top + ($rect.Height / 2))
         }
-        if ($name -and $visLines.Count -lt 180) { [void]$visLines.Add($name) }
-        if ($valText -and $visLines.Count -lt 180) { [void]$visLines.Add($valText) }
-        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 90) {
+        if ($name -and $visLines.Count -lt 240) { [void]$visLines.Add($name) }
+        if ($valText -and $visLines.Count -lt 240) { [void]$visLines.Add($valText) }
+        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 140) {
           $isPwd = [bool]$c.IsPassword
           [void]$nodes.Add(@{
             name = $name
@@ -1607,7 +1607,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
 } | ConvertTo-Json -Depth 5 -Compress
 `.trim();
 
-  const res = await runStaticPowershellJson(psScript, 11500);
+  const res = await runStaticPowershellJson(psScript, 13500);
   if (!res.ok || !res.data) {
     const activeWin = await getActiveWindowInfo();
     const fgTitle = activeWin && activeWin.title ? activeWin.title : '';

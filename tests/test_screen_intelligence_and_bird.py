@@ -244,7 +244,7 @@ class TestScreenIntelligenceAndCodingAssistant:
         # 6. select_all_type (attempt 2 fixed code)
         # 7. dump_tree after type
         # 8. click_element Run
-        # 9. dump_tree shows Accepted -> stops cleanly BEFORE Submit with confirmation required!
+        # 9. dump_tree shows Accepted -> since user explicitly said "Solve and submit", click Submit & verify Accepted!
         mock_relay.wait_for_command_completion = AsyncMock(
             side_effect=[
                 {
@@ -300,6 +300,16 @@ class TestScreenIntelligenceAndCodingAssistant:
                         "nodes": [{"name": "Submit", "role": "Button", "is_clickable": True, "bounds": {"center_x": 900, "center_y": 900}}],
                     },
                 },
+                {"status": "succeeded", "result": {"success": True}},
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Two Sum - LeetCode",
+                        "visible_text": "Accepted\nBeats 99.1% of Python submissions",
+                        "nodes": [],
+                    },
+                },
             ]
         )
 
@@ -321,11 +331,11 @@ class TestScreenIntelligenceAndCodingAssistant:
 
         assert res["success"] is True
         assert res["tests_passed"] is True
-        assert res["requires_confirmation"] is True
-        assert res["pending_submit"] is True
-        # Ensure Submit was NEVER clicked without confirmation
+        assert res["submitted"] is True
+        assert res["accepted"] is True
+        assert res["requires_confirmation"] is False
         dispatched_actions = [c.args[1]["payload"] for c in mock_relay.relay_command.call_args_list]
-        assert not any(p.get("target") == "Submit" for p in dispatched_actions)
+        assert any(p.get("target") == "Submit" for p in dispatched_actions)
 
     @pytest.mark.asyncio
     async def test_general_screen_task_verifies_changes_and_gates_sensitive_actions(self):
@@ -899,3 +909,186 @@ class TestScreenIntelligenceAndCodingAssistant:
         relayed_actions = [c.args[1]["payload"].get("action") for c in mock_relay.relay_command.call_args_list]
         assert "click_point" in relayed_actions
         assert relayed_actions.index("click_point") < relayed_actions.index("select_all_type")
+
+    def test_android_caller_and_typing_resilience_contracts(self):
+        manifest = Path("android/app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+        assert "android.permission.CALL_PHONE" in manifest
+        assert "android.permission.READ_CONTACTS" in manifest
+        assert "android.permission.READ_CALL_LOG" in manifest
+
+        caller = Path("android/app/src/main/java/com/sinbha/app/SinbhaPhoneCaller.kt").read_text(encoding="utf-8")
+        assert "ACTION_CALL" in caller
+        assert "ACTION_DIAL" in caller
+        assert "CallLog.Calls.CONTENT_URI" in caller
+        assert "ContactsContract.CommonDataKinds.Phone.CONTENT_URI" in caller
+
+        companion = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
+        assert '"call_contact"' in companion
+        assert "inActiveTask -> 400L" in companion
+
+        acc = Path("android/app/src/main/java/com/sinbha/app/SinbhaAccessibilityService.kt").read_text(encoding="utf-8")
+        assert "findBestEditableNode" in acc
+        assert "isBrowserUrlBarId" in acc
+        assert "afterSetLen < (text.length / 2)" in acc
+
+    @pytest.mark.asyncio
+    async def test_fast_local_call_phone_and_form_profile_fill(self):
+        from app.screen_intelligence import try_fast_local_command, run_general_screen_task
+
+        uid, _ = _setup_verified_user_and_devices()
+        db.add_fact(uid, "My full name is Bhanuteja, B.Tech CSE 2026 graduate, Python developer", "profile")
+
+        mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.get_device_supported_tools.return_value = ["call_contact", "open_app"]
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"success": True, "action": "call_placed", "contact_name": "Pranith", "message": "Calling Pranith now."}}
+        )
+
+        # 1. Direct "call Pranith" hits fast-path without LLM & targets Android phone
+        call_fast = await try_fast_local_command(uid, "call Pranith", mock_relay, db_module=db, source_device="phone")
+        assert call_fast is not None
+        assert "Pranith" in call_fast["reply"]
+        relayed_call = mock_relay.relay_command.call_args.args[1]
+        assert relayed_call["type"] == "call_contact"
+        assert relayed_call["target_device"] == "android_phone_1"
+        assert relayed_call["payload"]["contact"] == "pranith"
+
+        # 2. Form/job fill injects user profile & clicks user-requested Submit directly (no pause), still blocks Pay
+        mock_relay.relay_command.reset_mock()
+        mock_relay.wait_for_command_completion = AsyncMock(
+            side_effect=[
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Intern Application - Google Chrome",
+                        "visible_text": "Apply for Python Intern\nSubmit Application\nPay Application Fee",
+                        "nodes": [
+                            {"name": "Full Name", "role": "Edit", "is_editable": True, "bounds": {"center_x": 300, "center_y": 200}},
+                            {"name": "Email", "role": "Edit", "is_editable": True, "bounds": {"center_x": 300, "center_y": 260}},
+                            {"name": "Degree", "role": "Edit", "is_editable": True, "bounds": {"center_x": 300, "center_y": 320}},
+                            {"name": "Skills", "role": "Edit", "is_editable": True, "bounds": {"center_x": 300, "center_y": 380}},
+                            {"name": "Submit Application", "role": "Button", "is_clickable": True, "bounds": {"center_x": 400, "center_y": 600}},
+                            {"name": "Pay Application Fee", "role": "Button", "is_clickable": True, "bounds": {"center_x": 500, "center_y": 700}},
+                        ],
+                    },
+                },
+                {"status": "succeeded", "result": {"success": True}},
+                {
+                    "status": "succeeded",
+                    "result": {
+                        "success": True,
+                        "window_title": "Application Submitted",
+                        "visible_text": "Thank you for applying!",
+                        "nodes": [
+                            {"name": "Status", "role": "Text", "is_clickable": False, "bounds": {"center_x": 100, "center_y": 100}},
+                            {"name": "Back", "role": "Button", "is_clickable": True, "bounds": {"center_x": 50, "center_y": 50}},
+                            {"name": "Home", "role": "Button", "is_clickable": True, "bounds": {"center_x": 150, "center_y": 50}},
+                            {"name": "Jobs", "role": "Button", "is_clickable": True, "bounds": {"center_x": 250, "center_y": 50}},
+                            {"name": "Profile", "role": "Button", "is_clickable": True, "bounds": {"center_x": 350, "center_y": 50}},
+                            {"name": "Done", "role": "Button", "is_clickable": True, "bounds": {"center_x": 450, "center_y": 50}},
+                        ],
+                    },
+                },
+            ]
+        )
+        seen_prompts = []
+        plan_seq = iter([
+            json.dumps({"action": "click_element", "target": "Submit Application"}),
+            json.dumps({"action": "finished", "summary": "Submitted Python Intern application."}),
+        ])
+
+        async def fake_planner(prompt_ctx, creds, platform_mode="windows"):
+            seen_prompts.append(prompt_ctx)
+            return next(plan_seq)
+
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(side_effect=fake_planner)):
+            form_res = await run_general_screen_task(
+                user_id=uid,
+                goal="Fill the internship job form and submit",
+                target_device="laptop",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+
+        assert form_res["success"] is True
+        assert "Submitted Python Intern application" in form_res["message"]
+        assert any("Bhanuteja" in p for p in seen_prompts)
+        app_log = json.loads(db.get_setting(uid, "job_applications_log", "[]"))
+        assert len(app_log) >= 1
+        assert app_log[0]["status"] == "completed"
+
+        # Verify Pay Fee STILL requires confirmation even when Submit was requested
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={
+                "status": "succeeded",
+                "result": {
+                    "success": True,
+                    "window_title": "Checkout",
+                    "visible_text": "Checkout Order\nPay Fee",
+                    "nodes": [
+                        {"name": "OrderSummary", "role": "Text", "is_clickable": False, "bounds": {"center_x": 100, "center_y": 100}},
+                        {"name": "Total", "role": "Text", "is_clickable": False, "bounds": {"center_x": 100, "center_y": 150}},
+                        {"name": "Back", "role": "Button", "is_clickable": True, "bounds": {"center_x": 50, "center_y": 50}},
+                        {"name": "Cancel", "role": "Button", "is_clickable": True, "bounds": {"center_x": 150, "center_y": 50}},
+                        {"name": "Help", "role": "Button", "is_clickable": True, "bounds": {"center_x": 250, "center_y": 50}},
+                        {"name": "Pay Fee", "role": "Button", "is_clickable": True, "bounds": {"center_x": 500, "center_y": 700}},
+                    ],
+                },
+            }
+        )
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(return_value=json.dumps({"action": "click_element", "target": "Pay Fee"}))):
+            pay_res = await run_general_screen_task(
+                user_id=uid,
+                goal="Fill form and submit",
+                target_device="laptop",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+        assert pay_res["success"] is False
+        assert pay_res["requires_confirmation"] is True
+
+    @pytest.mark.asyncio
+    async def test_recurring_daily_briefing_schedule_execution_and_push(self):
+        from app.recurring_scheduler import parse_daily_hhmm, add_recurring_briefing, run_due_briefings_for_user
+        from app.search import SearchResponse
+
+        uid, _ = _setup_verified_user_and_devices()
+        assert parse_daily_hhmm("7pm") == "19:00"
+        assert parse_daily_hhmm("8:30 am") == "08:30"
+
+        created = add_recurring_briefing(
+            user_id=uid,
+            topic="Cricket news",
+            time_str="every day 7pm",
+            kind="news",
+            search_query="latest cricket match news today",
+            user_timezone="Asia/Kolkata",
+            db_module=db,
+        )
+        assert created["success"] is True
+        assert created["briefing"]["time_hhmm"] == "19:00"
+        assert db.get_users_with_setting("recurring_briefings")
+
+        mock_relay = MagicMock()
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        fake_search = SearchResponse(
+            searched=True,
+            query="latest cricket match news today",
+            sources=[{"title": "Cricket Today", "url": "https://example.com"}],
+            context_text="India won the T20 match by 6 wickets.",
+        )
+
+        with patch("app.search.execute_web_search", new=AsyncMock(return_value=fake_search)), \
+             patch("app.screen_intelligence._call_text_llm", new=AsyncMock(return_value=(True, "- India won the T20 match by 6 wickets."))):
+            fired = await run_due_briefings_for_user(uid, db_module=db, relay_manager=mock_relay, force_run_now=True)
+
+        assert len(fired) == 1
+        assert "India won" in fired[0]["summary"]
+        assert mock_relay.relay_command.call_count >= 1
+        # Second regular check same day must NOT duplicate
+        fired_again = await run_due_briefings_for_user(uid, db_module=db, relay_manager=mock_relay, force_run_now=False)
+        assert fired_again == []

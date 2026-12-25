@@ -1850,13 +1850,27 @@ async def handle_coding_assistant(user_id: int, args: dict, ctx: dict) -> dict:
 async def handle_screen_interact(user_id: int, args: dict, ctx: dict) -> dict:
     """
     General-purpose interactive screen execution loop (OBSERVE -> PLAN -> ACT -> VERIFY -> REPLAN).
-    Safely clicks, searches, scrolls, and navigates across apps & websites; pauses for confirmation on send/pay/submit/delete.
+    Safely clicks, searches, scrolls, fills forms, and navigates across apps & websites;
+    respects explicit user submit commands while keeping financial/destructive/CAPTCHA gates strict.
     """
     from app.screen_intelligence import run_general_screen_task
     goal = sanitize_text_arg(args.get("goal", ""), 500)
     if not goal:
         return {"success": False, "error": "Goal description cannot be empty."}
     target_device = args.get("target_device", "auto")
+
+    profile_parts = []
+    user_email = ctx.get("user_email")
+    if user_email:
+        profile_parts.append(f"Email: {user_email}")
+    facts = ctx.get("remembered_facts") or []
+    blocked_kw = ("password", "passcode", "passwd", "secret", "otp", "pin ", "cvv", "card number", "api key", "token")
+    for f in facts[:20]:
+        txt = str(f.get("fact") if isinstance(f, dict) else f).strip()
+        if txt and not any(bk in txt.lower() for bk in blocked_kw):
+            profile_parts.append(f"- {txt}")
+    user_profile_context = "\n".join(profile_parts) if profile_parts else None
+
     return await run_general_screen_task(
         user_id=user_id,
         goal=goal,
@@ -1866,7 +1880,140 @@ async def handle_screen_interact(user_id: int, args: dict, ctx: dict) -> dict:
         source_device=ctx.get("source_device"),
         source_device_id=ctx.get("source_device_id"),
         already_confirmed=bool(ctx.get("already_confirmed")),
+        user_profile_context=user_profile_context,
     )
+
+
+async def handle_call_phone(user_id: int, args: dict, ctx: dict) -> dict:
+    """Places a phone call on the paired Android phone using Call Log / Contacts lookup or direct number."""
+    db = ctx["db"]
+    relay = ctx["relay_manager"]
+    contact = sanitize_text_arg(args.get("contact", ""), 100)
+    if not contact:
+        return {"success": False, "error": "Contact name or phone number cannot be empty."}
+
+    devs = db.get_user_devices(user_id)
+    trusted = [d for d in devs if d.get("status") == "trusted"]
+    if not trusted:
+        return {"success": False, "error": "No trusted devices paired."}
+
+    dev_res = _resolve_target_device(trusted, "phone", relay, user_id)
+    if dev_res["status"] == "ambiguous":
+        return {"success": False, "needs_user_confirmation": False, "message": dev_res["message"], "ambiguous": True}
+    target_dev = dev_res.get("device")
+    if not target_dev:
+        return {"success": False, "error": dev_res.get("message") or "No trusted Android phone found."}
+
+    supported = (
+        relay.get_device_supported_tools(user_id, target_dev["device_id"], target_dev.get("platform"))
+        if (relay and hasattr(relay, "get_device_supported_tools"))
+        else ["call_contact"]
+    )
+    if "call_contact" not in supported:
+        return {
+            "success": False,
+            "status": "unsupported_tool",
+            "message": f"Your Android app on {target_dev.get('name')} needs the latest update (v1.4.53+) to place calls directly.",
+            "error": f"Tool 'call_contact' not supported on {target_dev.get('name')}",
+        }
+
+    cmd_id = f"cmd_ai_{int(time.time() * 1000)}"
+    cmd_data = {
+        "id": cmd_id,
+        "sender_device": trusted[0]["device_id"],
+        "target_device": target_dev["device_id"],
+        "type": "call_contact",
+        "payload": {"contact": contact},
+        "created_at": time.time(),
+        "expiry": 60,
+    }
+
+    is_online = relay.is_device_connected(user_id, target_dev["device_id"]) if (relay and hasattr(relay, "is_device_connected")) else True
+    if not is_online:
+        await relay.relay_command(user_id, cmd_data)
+        last_seen = _format_device_last_seen(target_dev, user_id, db)
+        return {
+            "success": False,
+            "status": "queued",
+            "target_device": target_dev.get("name"),
+            "message": f"Your phone ({target_dev.get('name')}) looks offline (last seen {last_seen}); queued call for '{contact}'.",
+        }
+
+    relay_res = await relay.relay_command(user_id, cmd_data)
+    if isinstance(relay_res, dict) and not relay_res.get("success"):
+        return {
+            "success": False,
+            "status": "failed",
+            "target_device": target_dev.get("name"),
+            "error": relay_res.get("error", "RELAY_FAILED"),
+            "message": relay_res.get("message") or f"Could not send call command to {target_dev.get('name')}.",
+        }
+
+    if relay and hasattr(relay, "wait_for_command_completion"):
+        completion = await relay.wait_for_command_completion(user_id, cmd_id, timeout=10.0)
+        if isinstance(completion, dict):
+            st = completion.get("status")
+            res_payload = completion.get("result") or {}
+            msg = res_payload.get("message") or completion.get("error") or ""
+            if st == "succeeded":
+                return {
+                    "success": True,
+                    "status": "succeeded",
+                    "route": res_payload.get("action") or "call_placed",
+                    "target_device": target_dev.get("name"),
+                    "contact_name": res_payload.get("contact_name") or contact,
+                    "message": msg or f"Calling {contact} on {target_dev.get('name')}.",
+                }
+            if st == "timed_out":
+                return {
+                    "success": False,
+                    "status": "unconfirmed",
+                    "target_device": target_dev.get("name"),
+                    "message": f"Sent call request for '{contact}' to {target_dev.get('name')}, but could not confirm.",
+                }
+            return {
+                "success": False,
+                "status": "failed",
+                "target_device": target_dev.get("name"),
+                "error": completion.get("error") or res_payload.get("error") or "CALL_FAILED",
+                "message": msg or f"Could not call '{contact}' on {target_dev.get('name')}.",
+            }
+
+    return {
+        "success": True,
+        "status": "sent",
+        "target_device": target_dev.get("name"),
+        "message": f"Calling {contact} on {target_dev.get('name')}.",
+    }
+
+
+async def handle_create_recurring_briefing(user_id: int, args: dict, ctx: dict) -> dict:
+    """Schedules a daily automated news, cricket, or job application briefing."""
+    from app.recurring_scheduler import add_recurring_briefing
+    topic = sanitize_text_arg(args.get("topic", ""), 160)
+    time_str = sanitize_text_arg(args.get("time", "9am"), 40)
+    kind = sanitize_text_arg(args.get("kind", "news"), 30).lower()
+    search_query = sanitize_text_arg(args.get("search_query", topic), 240)
+    target_device = sanitize_text_arg(args.get("target_device", "all"), 30).lower()
+    user_tz = ctx.get("user_timezone") or "UTC"
+    return add_recurring_briefing(
+        user_id=user_id,
+        topic=topic,
+        time_str=time_str,
+        kind=kind,
+        search_query=search_query or topic,
+        target_device=target_device or "all",
+        user_timezone=user_tz,
+        db_module=ctx["db"],
+    )
+
+
+async def handle_manage_recurring_briefings(user_id: int, args: dict, ctx: dict) -> dict:
+    """Lists, pauses, resumes, or deletes daily scheduled briefings."""
+    from app.recurring_scheduler import manage_recurring_briefings
+    action = sanitize_text_arg(args.get("action", "list"), 20).lower()
+    query = sanitize_text_arg(args.get("query", ""), 120) or None
+    return manage_recurring_briefings(user_id=user_id, action=action, query=query, db_module=ctx["db"])
 
 
 async def handle_screen_task(user_id: int, args: dict, ctx: dict) -> dict:
@@ -2334,6 +2481,38 @@ _SCHEMA_LIST_DEVICES = {
     "additionalProperties": False,
 }
 
+_SCHEMA_CALL_PHONE = {
+    "type": "object",
+    "properties": {
+        "contact": {"type": "string", "description": "Contact name from call list/contacts or phone number to call immediately", "minLength": 1, "maxLength": 100},
+    },
+    "required": ["contact"],
+    "additionalProperties": False,
+}
+
+_SCHEMA_CREATE_RECURRING_BRIEFING = {
+    "type": "object",
+    "properties": {
+        "topic": {"type": "string", "description": "Daily briefing topic (e.g. 'Cricket news', 'Software intern jobs')", "minLength": 2, "maxLength": 160},
+        "time": {"type": "string", "description": "Daily local schedule time (e.g. '7pm', '19:00', '8:30am')", "minLength": 1, "maxLength": 40},
+        "kind": {"type": "string", "description": "Category: 'news', 'jobs', or 'custom'", "enum": ["news", "jobs", "custom"]},
+        "search_query": {"type": "string", "description": "Focused web search query to fetch each day", "maxLength": 240},
+        "target_device": {"type": "string", "description": "'all', 'phone', or 'laptop'", "maxLength": 30},
+    },
+    "required": ["topic", "time"],
+    "additionalProperties": False,
+}
+
+_SCHEMA_MANAGE_RECURRING_BRIEFINGS = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "description": "Action: list, pause, resume, or delete", "enum": ["list", "pause", "resume", "delete"]},
+        "query": {"type": "string", "description": "Topic or briefing ID filter", "maxLength": 120},
+    },
+    "required": ["action"],
+    "additionalProperties": False,
+}
+
 _SCHEMA_SEND_NOTE = {
     "type": "object",
     "properties": {
@@ -2629,6 +2808,30 @@ def build_default_registry() -> ToolRegistry:
         risk_level=2,
         handler=handle_browser_task,
         confirmation_template="Run browser task '{goal}' with SINBHA Chrome profile?",
+    ))
+
+    registry.register(Tool(
+        name="call_phone",
+        description="Immediately call a contact by name (from Call Log or Contacts) or phone number on the paired Android phone without confirmation.",
+        parameters=_SCHEMA_CALL_PHONE,
+        risk_level=1,
+        handler=handle_call_phone,
+    ))
+
+    registry.register(Tool(
+        name="create_recurring_briefing",
+        description="Schedule a daily recurring automated briefing/update (e.g. daily cricket news at 7pm or daily job updates) that pushes automatically to chat and devices.",
+        parameters=_SCHEMA_CREATE_RECURRING_BRIEFING,
+        risk_level=1,
+        handler=handle_create_recurring_briefing,
+    ))
+
+    registry.register(Tool(
+        name="manage_recurring_briefings",
+        description="List, pause, resume, or delete scheduled daily briefings.",
+        parameters=_SCHEMA_MANAGE_RECURRING_BRIEFINGS,
+        risk_level=0,
+        handler=handle_manage_recurring_briefings,
     ))
 
     registry.register(Tool(

@@ -1577,6 +1577,13 @@ def get_all_settings(user_id: int) -> dict:
             result[s.key] = s.value
         return result
 
+
+def get_users_with_setting(key: str) -> list:
+    """Returns (user_id, value) pairs for all users having a setting key."""
+    with get_db_session() as session:
+        rows = session.scalars(select(UserSetting).where(UserSetting.key == key)).all()
+        return [(r.user_id, r.value) for r in rows]
+
 def get_user_display_name(user_id: int) -> str:
     """Returns the user's name from profile settings, facts, or email."""
     custom_name = get_setting(user_id, "user_display_name")
@@ -3120,6 +3127,7 @@ _DISPATCH_NAMES = [
     "get_setting",
     "set_setting",
     "get_all_settings",
+    "get_users_with_setting",
     "get_user_display_name",
     "set_emergency_stopped",
     "get_emergency_stopped",

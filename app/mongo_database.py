@@ -1334,6 +1334,10 @@ def get_all_settings(user_id: int) -> dict:
     return result
 
 
+def get_users_with_setting(key: str) -> list:
+    return [(int(d["user_id"]), str(d.get("value", ""))) for d in get_db().user_settings.find({"key": key})]
+
+
 def get_user_display_name(user_id: int) -> str:
     custom = get_setting(user_id, "user_display_name")
     if custom and custom.strip():

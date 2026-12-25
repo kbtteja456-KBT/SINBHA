@@ -264,7 +264,7 @@ class SinbhaAccessibilityService : AccessibilityService() {
 
         // Record only informative or interactive nodes with visible area (prunes layout bloat by ~65%)
         val hasContentOrInteraction = text.isNotEmpty() || contentDesc.isNotEmpty() || isClickable || isEditable || isCheckable || isScrollable || isPassword
-        if (hasContentOrInteraction && bounds.width() > 0 && bounds.height() > 0 && nodesArray.length() < 320) {
+        if (hasContentOrInteraction && bounds.width() > 0 && bounds.height() > 0 && nodesArray.length() < 450) {
             val nodeObj = JSONObject()
             nodeObj.put("class", node.className?.toString() ?: "")
             nodeObj.put("view_id", viewId)
@@ -496,23 +496,27 @@ class SinbhaAccessibilityService : AccessibilityService() {
             put("message", "Cannot type: no active window.")
         }
 
-        // Find editable node (click/focus first so Chrome WebViews, Docs, & search boxes activate InputConnection)
+        // Find best editable node while avoiding browser URL bars unless explicitly targeted
         var editNode: AccessibilityNodeInfo? = null
-        if (!targetField.isNullOrBlank()) {
-            val matched = findMatchingNode(rootNode, targetField.trim().lowercase())
+        val targetHintLower = targetField?.trim()?.lowercase() ?: ""
+        val targetAsksUrlBar = targetHintLower.contains("url") || targetHintLower.contains("address") || targetHintLower.contains("omnibox")
+        if (targetHintLower.isNotBlank()) {
+            val matched = findMatchingNode(rootNode, targetHintLower)
             if (matched != null) {
-                if (matched.isEditable) {
+                val matchedId = (matched.viewIdResourceName ?: "").lowercase()
+                val matchedIsUrlBar = matchedId.contains("url_bar") || matchedId.contains("omnibox") || matchedId.contains("location_bar")
+                if (matched.isEditable && (!matchedIsUrlBar || targetAsksUrlBar)) {
                     editNode = matched
                 } else {
                     performClickWithFallback(matched)
                     matched.recycle()
-                    try { Thread.sleep(120L) } catch (_: InterruptedException) {}
+                    try { Thread.sleep(130L) } catch (_: InterruptedException) {}
                 }
             }
         }
         if (editNode == null || !editNode.isEditable) {
             val freshRoot = rootInActiveWindow ?: rootNode
-            editNode = findFocusedOrFirstEditable(freshRoot)
+            editNode = findBestEditableNode(freshRoot, targetHintLower)
             if (editNode == null) {
                 editNode = findLargestInputLikeNode(freshRoot)
             }
@@ -562,10 +566,13 @@ class SinbhaAccessibilityService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         var typed = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+        val afterSetLen = editNode.text?.length ?: 0
+        var pastedViaClip = false
 
-        // WebView / Chrome / Docs / Editor fallback: Clipboard + ACTION_PASTE on main Looper
-        if (!typed) {
-            typed = pasteViaClipboardOnMainThread(editNode, text, replaceAll)
+        // WebView / Chrome / Code editors fallback: Clipboard + ACTION_PASTE on main Looper when SET_TEXT fails or truncates
+        if (!typed || (text.length >= 20 && afterSetLen < (text.length / 2))) {
+            pastedViaClip = pasteViaClipboardOnMainThread(editNode, text, replaceAll)
+            typed = typed || pastedViaClip
         }
 
         if (typed && submitEnter && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -575,15 +582,26 @@ class SinbhaAccessibilityService : AccessibilityService() {
         }
 
         val currentVal = editNode.text?.toString() ?: ""
+        val severelyTruncated = text.length >= 20 && currentVal.isNotEmpty() && currentVal.length < minOf(12, text.length / 2) && !pastedViaClip
+        val finalSuccess = typed && !severelyTruncated
         editNode.recycle()
         rootNode.recycle()
 
         return result.apply {
-            put("success", typed)
+            put("success", finalSuccess)
             put("action", if (replaceAll) "select_all_type" else "type_text")
             put("chars_typed", text.length)
             put("verified_text_length", currentVal.length)
-            put("message", if (typed) "Typed text successfully" else "Failed to set text on input field")
+            put("pasted_via_clipboard", pastedViaClip)
+            if (!finalSuccess) {
+                put("error", if (severelyTruncated) "TEXT_TRUNCATED" else "TYPE_FAILED")
+            }
+            put(
+                "message",
+                if (finalSuccess) "Typed text successfully"
+                else if (severelyTruncated) "Text did not fully enter active field (only ${currentVal.length} chars reflected)."
+                else "Failed to set text on input field"
+            )
         }
     }
 
@@ -670,17 +688,70 @@ class SinbhaAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findFocusedOrFirstEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isFocused && node.isEditable) return node
+    private data class EditableCandidate(
+        val node: AccessibilityNodeInfo,
+        val isFocused: Boolean,
+        val isUrlBar: Boolean,
+        val area: Long
+    )
+
+    private fun isBrowserUrlBarId(viewIdLower: String): Boolean {
+        return viewIdLower.contains("url_bar") ||
+            viewIdLower.contains("omnibox") ||
+            viewIdLower.contains("location_bar") ||
+            viewIdLower.contains("address_bar")
+    }
+
+    private fun collectEditableCandidates(node: AccessibilityNodeInfo, out: MutableList<EditableCandidate>, depth: Int = 0) {
+        if (depth > 48) return
+        if (node.isVisibleToUser && !node.isPassword && node.isEditable) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val area = maxOf(0L, rect.width().toLong()) * maxOf(0L, rect.height().toLong())
+            if (area > 0L) {
+                val vidLow = (node.viewIdResourceName ?: "").lowercase()
+                out.add(
+                    EditableCandidate(
+                        node = AccessibilityNodeInfo.obtain(node),
+                        isFocused = node.isFocused,
+                        isUrlBar = isBrowserUrlBarId(vidLow),
+                        area = area
+                    )
+                )
+            }
+        }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = findFocusedOrFirstEditable(child)
-            if (found != null) return found
+            collectEditableCandidates(child, out, depth + 1)
             child.recycle()
         }
-        // Fallback to any editable node
-        if (node.isEditable) return node
-        return null
+    }
+
+    private fun findBestEditableNode(root: AccessibilityNodeInfo, targetHintLower: String = ""): AccessibilityNodeInfo? {
+        val candidates = mutableListOf<EditableCandidate>()
+        collectEditableCandidates(root, candidates)
+        if (candidates.isEmpty()) return null
+
+        val wantsUrl = targetHintLower.contains("url") || targetHintLower.contains("address") || targetHintLower.contains("omnibox")
+        val contentPool = if (wantsUrl) candidates else candidates.filter { !it.isUrlBar }
+        val pool = if (contentPool.isNotEmpty()) contentPool else candidates
+
+        // Priority: focused content node -> largest area content node
+        val best = pool.sortedWith(
+            compareByDescending<EditableCandidate> { it.isFocused }
+                .thenByDescending { it.area }
+        ).first()
+        val chosen = best.node
+        for (c in candidates) {
+            if (c.node !== chosen) {
+                try { c.node.recycle() } catch (_: Exception) {}
+            }
+        }
+        return chosen
+    }
+
+    private fun findFocusedOrFirstEditable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        return findBestEditableNode(node, "")
     }
 
     /**

@@ -58,6 +58,8 @@ class SinbhaCompanionService : Service() {
     private var webSocket: WebSocket? = null
     private var isWsConnecting = false
     private var reconnectAttempts = 0
+    @Volatile
+    private var lastCommandReceivedAt = 0L
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private val processedCommandIds = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
 
@@ -72,6 +74,7 @@ class SinbhaCompanionService : Service() {
             "type_text",
             "type_input",
             "press_keys",
+            "call_contact",
             "send_note",
             "ring_phone",
             "sync_tasks",
@@ -548,8 +551,13 @@ class SinbhaCompanionService : Service() {
                     prefs.lastError = e.message
                 }
 
-                // If WebSocket is active, poll every 10s as safety sweep; if disconnected, poll every 1.5s
-                val pollDelay = if (prefs.wsConnected) 10000L else 1500L
+                // Adaptive polling: fast 400ms during active screen/multi-step tasks so sequential steps never stall 8-10s
+                val inActiveTask = (System.currentTimeMillis() - lastCommandReceivedAt) < 35_000L
+                val pollDelay = when {
+                    inActiveTask -> 400L
+                    !prefs.wsConnected -> 1200L
+                    else -> 5000L
+                }
                 delay(pollDelay)
             }
         }
@@ -607,6 +615,7 @@ class SinbhaCompanionService : Service() {
         }
 
         // Step C2.7 Item 3: Unwrap legacy 'remote_command' envelopes
+        lastCommandReceivedAt = System.currentTimeMillis()
         val rawType = cmd.optString("type")
         val type = if (rawType == "remote_command") cmd.optString("command_type", rawType) else rawType
         val payload = cmd.optJSONObject("payload") ?: JSONObject()
@@ -652,7 +661,10 @@ class SinbhaCompanionService : Service() {
                             put("status", finalOutcome)
                         }
                         sendWsStatus(cmdId, finalOutcome, result = resObj)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj) }
+                        if (!apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)
+                        }
                     } else if (launchResult.needsTap) {
                         finalOutcome = "needs_tap"
                         val resObj = JSONObject().apply {
@@ -665,7 +677,10 @@ class SinbhaCompanionService : Service() {
                         }
                         val err = launchResult.error ?: "needs a tap"
                         sendWsStatus(cmdId, "needs_tap", result = resObj, error = err)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = err) }
+                        if (!apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = err)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = err)
+                        }
                     } else {
                         val isNotInstalled = launchResult.status == "not_installed" ||
                                               launchResult.error?.contains("not installed", ignoreCase = true) == true ||
@@ -742,7 +757,10 @@ class SinbhaCompanionService : Service() {
                             put("status", finalOutcome)
                         }
                         sendWsStatus(cmdId, finalOutcome, result = resObj)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj) }
+                        if (!apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, finalOutcome, result = resObj)
+                        }
                     } else if (launchResult.needsTap) {
                         finalOutcome = "needs_tap"
                         val resObj = JSONObject().apply {
@@ -753,12 +771,35 @@ class SinbhaCompanionService : Service() {
                             put("status", "needs_tap")
                         }
                         sendWsStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap") }
+                        if (!apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, "needs_tap", result = resObj, error = "needs a tap")
+                        }
                     } else {
                         finalOutcome = "failed"
                         val err = launchResult.error ?: "Failed to open Settings page: $pageStr"
                         sendWsStatus(cmdId, "failed", error = err)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = err) }
+                        if (!apiClient.reportCommandStatus(cmdId, "failed", error = err)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, "failed", error = err)
+                        }
+                    }
+                }
+                "call_contact" -> {
+                    handlerRan = "android:SinbhaPhoneCaller.placeCall"
+                    val contactQuery = payload.optString(
+                        "contact",
+                        payload.optString("name", payload.optString("phone", payload.optString("target", "")))
+                    )
+                    val outcome = SinbhaPhoneCaller.placeCall(applicationContext, contactQuery)
+                    val ok = outcome.optBoolean("success", false)
+                    val st = if (ok) "succeeded" else "failed"
+                    finalOutcome = st
+                    val err = outcome.optString("error", null)
+                    sendWsStatus(cmdId, st, result = outcome, error = err)
+                    if (!apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)) {
+                        delay(180L)
+                        apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)
                     }
                 }
                 "ring_phone" -> {
@@ -890,7 +931,10 @@ class SinbhaCompanionService : Service() {
                         finalOutcome = st
                         val err = outcome.optString("error", null)
                         sendWsStatus(cmdId, st, result = outcome, error = err)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
+                        if (!apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)
+                        }
                     }
                 }
                 "type_input", "type_text" -> {
@@ -907,7 +951,10 @@ class SinbhaCompanionService : Service() {
                             put("error", guidance)
                         }
                         sendWsStatus(cmdId, "failed", error = guidance, result = resObj)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = guidance, result = resObj) }
+                        if (!apiClient.reportCommandStatus(cmdId, "failed", error = guidance, result = resObj)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, "failed", error = guidance, result = resObj)
+                        }
                     } else {
                         val txt = payload.optString("text", "")
                         val target = payload.optString("target", "").ifEmpty { null }
@@ -918,7 +965,10 @@ class SinbhaCompanionService : Service() {
                         finalOutcome = st
                         val err = outcome.optString("error", null)
                         sendWsStatus(cmdId, st, result = outcome, error = err)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
+                        if (!apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)
+                        }
                     }
                 }
                 "press_keys" -> {
@@ -929,7 +979,10 @@ class SinbhaCompanionService : Service() {
                         val accStatus = getAccessibilityStatus(applicationContext)
                         val guidance = getAccessibilityGuidance(accStatus)
                         sendWsStatus(cmdId, "failed", error = guidance)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, "failed", error = guidance) }
+                        if (!apiClient.reportCommandStatus(cmdId, "failed", error = guidance)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, "failed", error = guidance)
+                        }
                     } else {
                         val keys = payload.optString("keys", "enter")
                         val outcome = s.pressKeyAction(keys)
@@ -937,7 +990,10 @@ class SinbhaCompanionService : Service() {
                         finalOutcome = st
                         val err = outcome.optString("error", null)
                         sendWsStatus(cmdId, st, result = outcome, error = err)
-                        serviceScope.launch { apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err) }
+                        if (!apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)) {
+                            delay(180L)
+                            apiClient.reportCommandStatus(cmdId, st, result = outcome, error = err)
+                        }
                     }
                 }
                 else -> {

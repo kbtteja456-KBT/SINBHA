@@ -62,13 +62,38 @@ app.add_middleware(
 # Step 11: Security Headers, Request Size Limiter & CSRF Protection Middleware
 app.add_middleware(SecurityHeadersAndCSRFMiddleware)
 
+_RECURRING_WORKER_TASK = None
+_LAST_BRIEFING_CATCHUP_TS: dict = {}
+
+
+async def _recurring_briefing_loop():
+    """Checks every 55s for due daily user briefings (news, cricket, job updates)."""
+    await asyncio.sleep(10)
+    while True:
+        try:
+            from app.recurring_scheduler import run_due_briefings_all
+            await run_due_briefings_all(db_module=db, relay_manager=relay_manager)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.warning(f"Recurring briefing tick error: {e}")
+        await asyncio.sleep(55)
+
+
 @app.on_event("startup")
-def on_app_startup():
+async def on_app_startup():
     """
     Requirement 1: Config safety: refuses to start in production if required secrets are missing.
+    Also starts background daily recurring briefing loop when running under ASGI event loop.
     """
+    global _RECURRING_WORKER_TASK
     validate_production_config()
     db.init_db()
+    if _RECURRING_WORKER_TASK is None or _RECURRING_WORKER_TASK.done():
+        try:
+            _RECURRING_WORKER_TASK = asyncio.create_task(_recurring_briefing_loop())
+        except Exception as e:
+            logger.warning(f"Could not start recurring briefing worker: {e}")
 
 SESSION_COOKIE_NAME = "sinbha_session"
 
@@ -1415,6 +1440,14 @@ async def cancel_task_endpoint(user: dict = Depends(get_current_user)):
 async def check_reminders_endpoint(tz_offset_minutes: Optional[int] = None, user: dict = Depends(get_reminder_action_user)):
     """Returns tasks that need attention right now for the logged-in user."""
     user_id = user["id"]
+    now_epoch = time.time()
+    if (now_epoch - _LAST_BRIEFING_CATCHUP_TS.get(user_id, 0.0)) >= 60.0:
+        _LAST_BRIEFING_CATCHUP_TS[user_id] = now_epoch
+        try:
+            from app.recurring_scheduler import run_due_briefings_for_user
+            asyncio.create_task(run_due_briefings_for_user(user_id, db_module=db, relay_manager=relay_manager))
+        except Exception:
+            pass
     if await _async_db(db.get_emergency_stopped, user_id):
         return {"reminder_needed": False, "task": None, "needing_bird": [], "count": 0, "emergency_stopped": True}
 
