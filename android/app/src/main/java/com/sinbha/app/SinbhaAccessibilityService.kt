@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import android.view.Gravity
@@ -199,6 +200,8 @@ class SinbhaAccessibilityService : AccessibilityService() {
             put("url", "")
             put("can_scroll_forward", false)
             put("can_scroll_backward", false)
+            put("visited", 0)
+            put("deadline_ms", SystemClock.uptimeMillis() + 1600L)
         }
 
         try {
@@ -230,7 +233,13 @@ class SinbhaAccessibilityService : AccessibilityService() {
         hasClickableAncestor: Boolean = false,
         screenMeta: JSONObject? = null
     ) {
-        if (!node.isVisibleToUser || depth > 50) return
+        if (!node.isVisibleToUser || depth > 35) return
+        if (screenMeta != null) {
+            val visited = screenMeta.optInt("visited", 0) + 1
+            if (visited > 1100 || nodesArray.length() >= 260) return
+            if ((visited % 25 == 0) && SystemClock.uptimeMillis() > screenMeta.optLong("deadline_ms", Long.MAX_VALUE)) return
+            screenMeta.put("visited", visited)
+        }
 
         val text = node.text?.toString()?.trim() ?: ""
         val contentDesc = node.contentDescription?.toString()?.trim() ?: ""
@@ -264,7 +273,7 @@ class SinbhaAccessibilityService : AccessibilityService() {
 
         // Record only informative or interactive nodes with visible area (prunes layout bloat by ~65%)
         val hasContentOrInteraction = text.isNotEmpty() || contentDesc.isNotEmpty() || isClickable || isEditable || isCheckable || isScrollable || isPassword
-        if (hasContentOrInteraction && bounds.width() > 0 && bounds.height() > 0 && nodesArray.length() < 450) {
+        if (hasContentOrInteraction && bounds.width() > 0 && bounds.height() > 0 && nodesArray.length() < 260) {
             val nodeObj = JSONObject()
             nodeObj.put("class", node.className?.toString() ?: "")
             nodeObj.put("view_id", viewId)
@@ -291,9 +300,9 @@ class SinbhaAccessibilityService : AccessibilityService() {
             } else {
                 nodeObj.put("text", text)
                 nodeObj.put("content_desc", contentDesc)
-                if (text.isNotEmpty()) {
+                if (text.isNotEmpty() && textBuilder.length < 6000) {
                     textBuilder.append(text).append("\n")
-                } else if (contentDesc.isNotEmpty()) {
+                } else if (contentDesc.isNotEmpty() && textBuilder.length < 6000) {
                     textBuilder.append(contentDesc).append("\n")
                 }
             }

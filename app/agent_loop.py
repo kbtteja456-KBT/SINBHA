@@ -196,7 +196,7 @@ def _build_agent_system_prompt(
         "TOOLS & SAFETY RULES:\n"
         "- Call tools whenever the user asks an action; you can call multiple tools in one turn. Always include a warm text reply alongside tool calls.\n"
         "- REMINDERS/ALARMS/TASKS (English, Telugu, Hinglish, etc.): ALWAYS call create_task(title, due_date). Extract a clean concise title (or 'Reminder' if no specific action given) and ALWAYS fill due_date (e.g. 'in 1 minute' for 'after 1min'). Never only reply in text without calling create_task.\n"
-        "- OPENING APPS: When asked only to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device).\n"
+        "- OPENING APPS: When asked only to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device). If user asks to open a browser/Chrome and search for something (e.g. 'Open Chrome on my laptop and search for python tutorial'), open a Google search URL via open_url(url='https://www.google.com/search?q=...', target_device=...) (or open_app then screen_interact) so both steps actually complete.\n"
         "- REAL-TIME SCREEN UNDERSTANDING: When asked ANYTHING about what is currently visible on the user's phone or laptop screen ('Can you see my screen?', 'What are you seeing?', 'What is in Notepad / Chrome / Colab / VS Code?', 'Read that file/page/code', 'Tell me which command/dataset I used', 'Explain this error/problem', 'Why can't you see?'), ALWAYS call inspect_screen(question, target_device, mode, language_style) right away. NEVER say you lack a tool to inspect editors/browsers or ask the user to copy-paste when inspect_screen can capture UI + live screen vision. If inspect_screen reports a blocked .env/password/banking window, explain clearly that sensitive files are blocked for security.\n"
         "- CODING ASSISTANT: When asked to implement, fix, debug-edit, run tests, or solve a coding problem on screen, call coding_assistant(goal, mode, language, wants_submit, target_device). Only set wants_submit=true if user explicitly asks to submit (and when they say solve & submit, submit directly and verify result).\n"
         "- INTERACTIVE SCREEN ACTIONS & FORMS/JOBS: When asked to act on screen (click, tap, type, write, scroll, press keys, fill forms, search inside websites/apps, apply for jobs/internships, navigate, play video), ALWAYS call screen_interact(goal, target_device) (or type_text/press_keys) targeting 'phone' or 'laptop'. Fill forms cleanly from user facts; stop immediately on login/CAPTCHA/OTP/payment/missing info.\n"
@@ -306,7 +306,7 @@ async def _call_llm_with_tools(
     elif provider == "gemini":
         headers["x-goog-api-key"] = creds.get("api_key", "")
 
-    actual_max_tokens = min(max_tokens, 280) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or (360 if tools_list else max_tokens))
+    actual_max_tokens = min(max_tokens, 280) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or (768 if tools_list else max_tokens))
     payload = {
         "model": model,
         "messages": messages,
@@ -803,6 +803,7 @@ async def run_agent_loop(
         "create_task", "complete_task", "delete_task",
         "remember_fact", "forget_fact", "search_web",
         "fetch_page", "list_devices", "open_settings",
+        "call_phone", "create_recurring_briefing", "manage_recurring_briefings",
         "inspect_screen", "coding_assistant", "screen_interact",
         "read_whatsapp_messages", "draft_whatsapp_reply", "get_inbox_notifications",
         "get_youtube_channel_stats", "read_gmail_messages", "draft_gmail_message", "get_google_testing_info",

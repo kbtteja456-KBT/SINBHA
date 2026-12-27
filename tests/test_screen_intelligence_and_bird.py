@@ -1097,7 +1097,79 @@ class TestScreenIntelligenceAndCodingAssistant:
         kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
         assert '"open_url" ->' in kt
         assert '"open_settings" ->' in kt
+        assert "activeWebSocketOpen = false" in kt
+        assert '"call_contact"' in kt.split("override fun onMessage", 1)[1]
+
+        acc = Path("android/app/src/main/java/com/sinbha/app/SinbhaAccessibilityService.kt").read_text(encoding="utf-8")
+        assert "deadline_ms" in acc
+        assert "visited > 1100" in acc
+
+        launcher = Path("android/app/src/main/java/com/sinbha/app/SinbhaAppLauncher.kt").read_text(encoding="utf-8")
+        assert "MODE_BACKGROUND_ACTIVITY_START_ALLOWED" in launcher
+        assert "Settings.ACTION_SETTINGS" in launcher
+
         sec = Path("electron/command_security.js").read_text(encoding="utf-8")
         assert "if (action === 'open_url')" in sec
         assert "isBrowserBar" in sec
         assert "hasClipboard" in sec
+        assert "resolveDesktopBinaryPath" in sec
+        assert "callResidentWinWorker" in sec
+        assert "ControlViewWalker" in sec
+        assert 't == "Toast"' in sec
+
+    @pytest.mark.asyncio
+    async def test_agent_loop_exposes_recurring_briefing_and_call_phone_and_fast_home(self):
+        from app.agent_loop import run_agent_loop
+        from app.screen_intelligence import try_fast_local_command
+
+        uid, _ = _setup_verified_user_and_devices()
+        user_devs = [{"device_id": "android_phone_1", "name": "My Phone", "platform": "android", "status": "trusted", "is_online": True, "supported_tools": ["open_app"]}]
+
+        # 1. Even if device supported_tools omits call_phone/create_recurring_briefing, agent_loop base_tools MUST include both!
+        captured_tools = []
+
+        async def fake_llm(messages, tools, creds):
+            captured_tools.append([t["function"]["name"] for t in (tools or [])])
+            return {
+                "success": True,
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "tc_brief",
+                            "function": {
+                                "name": "create_recurring_briefing",
+                                "arguments": json.dumps({"topic": "Cricket news", "time": "7pm", "kind": "news"}),
+                            },
+                        }
+                    ],
+                },
+            }
+
+        with patch("app.agent_loop._call_llm_with_tools", new=AsyncMock(side_effect=fake_llm)), \
+             patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk", "endpoint": "https://e"}):
+            res = await run_agent_loop(
+                user_id=uid,
+                user_message="Give me daily news of cricket at every day 7pm",
+                chat_history=[],
+                remembered_facts=[],
+                user_devices=user_devs,
+                user_timezone="Asia/Calcutta",
+                db_module=db,
+            )
+
+        assert "create_recurring_briefing" in captured_tools[0]
+        assert "19:00" in res.reply
+
+        # 2. Fast-path "go to home screen"
+        mock_relay = MagicMock()
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"success": True, "package": "com.android.launcher"}}
+        )
+        home_fast = await try_fast_local_command(uid, "go to home screen on my phone", mock_relay, db_module=db)
+        assert home_fast is not None
+        assert home_fast["action_receipt"]["status"] == "succeeded"

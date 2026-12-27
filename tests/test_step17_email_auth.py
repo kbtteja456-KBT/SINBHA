@@ -30,8 +30,10 @@ client = TestClient(app)
 def setup_step17():
     db.init_db()
     email_service.clear_outbox()
+    client.cookies.clear()
     yield
     email_service.clear_outbox()
+    client.cookies.clear()
 
 def test_signup_sends_verification_link_and_restricts_unverified():
     """

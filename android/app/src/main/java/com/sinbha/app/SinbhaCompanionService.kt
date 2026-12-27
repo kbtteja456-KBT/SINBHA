@@ -56,7 +56,12 @@ class SinbhaCompanionService : Service() {
 
     private var okHttpClient: OkHttpClient? = null
     private var webSocket: WebSocket? = null
+    @Volatile
     private var isWsConnecting = false
+    @Volatile
+    private var isWsConnectingStartedAt = 0L
+    @Volatile
+    private var activeWebSocketOpen = false
     private var reconnectAttempts = 0
     @Volatile
     private var lastCommandReceivedAt = 0L
@@ -178,6 +183,9 @@ class SinbhaCompanionService : Service() {
         super.onCreate()
         prefs = PreferencesManager(this)
         apiClient = SinbhaApiClient(this)
+        activeWebSocketOpen = false
+        isWsConnecting = false
+        prefs.wsConnected = false
 
         createNotificationChannel()
 
@@ -231,6 +239,9 @@ class SinbhaCompanionService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        activeWebSocketOpen = false
+        isWsConnecting = false
+        prefs.wsConnected = false
         unregisterNetworkRecoveryCallback()
         try {
             webSocket?.close(1000, "Service destroyed")
@@ -261,7 +272,7 @@ class SinbhaCompanionService : Service() {
                 override fun onAvailable(network: Network) {
                     reconnectAttempts = 0
                     val token = prefs.commandToken ?: prefs.sessionToken
-                    if (!token.isNullOrEmpty() && !prefs.wsConnected && !isWsConnecting) {
+                    if (!token.isNullOrEmpty() && (!activeWebSocketOpen || webSocket == null) && !isWsConnecting) {
                         serviceScope.launch {
                             delay(250L)
                             connectWebSocket(token)
@@ -341,7 +352,10 @@ class SinbhaCompanionService : Service() {
         serviceScope.launch {
             while (isActive) {
                 val token = prefs.commandToken ?: prefs.sessionToken
-                if (!token.isNullOrEmpty() && !prefs.wsConnected && !isWsConnecting) {
+                if (isWsConnecting && (System.currentTimeMillis() - isWsConnectingStartedAt) > 15_000L) {
+                    isWsConnecting = false
+                }
+                if (!token.isNullOrEmpty() && (!activeWebSocketOpen || webSocket == null) && !isWsConnecting) {
                     connectWebSocket(token)
                 }
                 delay(5000L)
@@ -352,6 +366,8 @@ class SinbhaCompanionService : Service() {
     private fun connectWebSocket(token: String) {
         val client = okHttpClient ?: return
         isWsConnecting = true
+        isWsConnectingStartedAt = System.currentTimeMillis()
+        try { webSocket?.cancel() } catch (_: Exception) {}
 
         val deviceId = ensureDeviceId()
         val manufacturer = Build.MANUFACTURER.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString() }
@@ -380,6 +396,7 @@ class SinbhaCompanionService : Service() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 isWsConnecting = false
                 reconnectAttempts = 0
+                activeWebSocketOpen = true
                 prefs.wsConnected = true
                 prefs.lastWsError = null
 
@@ -428,10 +445,10 @@ class SinbhaCompanionService : Service() {
 
                 // WebSocket Keepalive Loop (20s ping to survive reverse proxy timeouts)
                 serviceScope.launch {
-                    while (prefs.wsConnected && webSocket != null) {
+                    while (activeWebSocketOpen && webSocket === ws) {
                         delay(20_000L)
                         try {
-                            webSocket?.send(JSONObject().apply { put("type", "ping") }.toString())
+                            ws.send(JSONObject().apply { put("type", "ping") }.toString())
                         } catch (e: Exception) {}
                     }
                 }
@@ -442,7 +459,7 @@ class SinbhaCompanionService : Service() {
                     val msg = JSONObject(text)
                     val rawType = msg.optString("type")
                     val type = if (rawType == "remote_command") msg.optString("command_type", rawType) else rawType
-                    if (type in listOf("open_app", "open_url", "open_settings", "type_text", "type_input", "press_keys", "ring_phone", "send_note", "emergency_stop", "get_device_status", "accessibility_action", "android_screen_task", "get_notifications", "get_inbox")) {
+                    if (type in listOf("open_app", "open_url", "open_settings", "type_text", "type_input", "press_keys", "call_contact", "ring_phone", "send_note", "emergency_stop", "get_device_status", "accessibility_action", "android_screen_task", "get_notifications", "get_inbox")) {
                         serviceScope.launch {
                             executeAndReportCommand(msg)
                         }
@@ -453,26 +470,36 @@ class SinbhaCompanionService : Service() {
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                if (webSocket === ws) {
+                    activeWebSocketOpen = false
+                    prefs.wsConnected = false
+                }
                 ws.close(1000, "Normal closure")
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                prefs.wsConnected = false
-                isWsConnecting = false
-                val msg = "WebSocket closed code=$code reason=$reason"
-                prefs.lastWsError = msg
-                android.util.Log.i("SinbhaWS", msg)
-                scheduleWsReconnect()
+                if (webSocket === ws) {
+                    activeWebSocketOpen = false
+                    prefs.wsConnected = false
+                    isWsConnecting = false
+                    val msg = "WebSocket closed code=$code reason=$reason"
+                    prefs.lastWsError = msg
+                    android.util.Log.i("SinbhaWS", msg)
+                    scheduleWsReconnect()
+                }
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                prefs.wsConnected = false
-                isWsConnecting = false
-                val code = response?.code ?: -1
-                val err = "WebSocket failure code=$code error=${t.message ?: "unknown"}"
-                prefs.lastWsError = err
-                android.util.Log.e("SinbhaWS", err, t)
-                scheduleWsReconnect()
+                if (webSocket === ws || webSocket == null) {
+                    activeWebSocketOpen = false
+                    prefs.wsConnected = false
+                    isWsConnecting = false
+                    val code = response?.code ?: -1
+                    val err = "WebSocket failure code=$code error=${t.message ?: "unknown"}"
+                    prefs.lastWsError = err
+                    android.util.Log.e("SinbhaWS", err, t)
+                    scheduleWsReconnect()
+                }
             }
         })
     }
@@ -484,7 +511,7 @@ class SinbhaCompanionService : Service() {
             val backoffMs = minOf(1000L * (1 shl minOf(reconnectAttempts, 5)), 30_000L)
             delay(backoffMs)
             val token = prefs.commandToken ?: prefs.sessionToken
-            if (!token.isNullOrEmpty() && !prefs.wsConnected) {
+            if (!token.isNullOrEmpty() && (!activeWebSocketOpen || webSocket == null) && !isWsConnecting) {
                 connectWebSocket(token)
             }
         }
@@ -492,7 +519,7 @@ class SinbhaCompanionService : Service() {
 
     private fun sendWsStatus(commandId: String, status: String, result: JSONObject? = null, error: String? = null) {
         try {
-            if (prefs.wsConnected && webSocket != null) {
+            if (activeWebSocketOpen && webSocket != null) {
                 val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
                     timeZone = java.util.TimeZone.getTimeZone("UTC")
                 }.format(java.util.Date())
@@ -553,9 +580,10 @@ class SinbhaCompanionService : Service() {
 
                 // Adaptive polling: fast 400ms during active screen/multi-step tasks so sequential steps never stall 8-10s
                 val inActiveTask = (System.currentTimeMillis() - lastCommandReceivedAt) < 35_000L
+                val wsAlive = activeWebSocketOpen && webSocket != null
                 val pollDelay = when {
                     inActiveTask -> 400L
-                    !prefs.wsConnected -> 1200L
+                    !wsAlive -> 1200L
                     else -> 5000L
                 }
                 delay(pollDelay)

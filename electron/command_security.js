@@ -149,7 +149,7 @@ function validateAppTarget(rawApp) {
  */
 function getActiveWindowInfo() {
   return new Promise((resolve) => {
-    const ps = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinUtil { public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } public static string GetTitle(IntPtr h) { if (h == IntPtr.Zero) return ""; StringBuilder sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString().Trim(); } public static bool IsOwn(string t) { return t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What"); } public static bool IsReal(IntPtr h) { if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false; string t = GetTitle(h); if (string.IsNullOrEmpty(t) || IsOwn(t)) return false; if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false; int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); if (cloaked != 0) return false; RECT r; if (!GetWindowRect(h, out r)) return false; return (r.Right - r.Left) > 120 && (r.Bottom - r.Top) > 120; } public static string GetActiveTitle() { IntPtr fg = GetForegroundWindow(); if (IsReal(fg)) return GetTitle(fg); IntPtr best = IntPtr.Zero; EnumWindows(delegate(IntPtr h, IntPtr l) { if (!IsReal(h)) return true; best = h; return false; }, IntPtr.Zero); return best != IntPtr.Zero ? GetTitle(best) : GetTitle(fg); } }'; [WinUtil]::GetActiveTitle()`;
+    const ps = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using System.Text; public class WinUtil { public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam); [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect); [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex); [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count); [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } public static string GetTitle(IntPtr h) { if (h == IntPtr.Zero) return ""; StringBuilder sb = new StringBuilder(256); GetWindowText(h, sb, 256); return sb.ToString().Trim(); } public static bool IsOwn(string t) { return t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What"); } public static bool IsReal(IntPtr h) { if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false; if ((GetWindowLong(h, -20) & 0x00000080) != 0) return false; string t = GetTitle(h); if (string.IsNullOrEmpty(t) || IsOwn(t)) return false; if (t == "Toast" || t == "PopupHost" || t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI" || t == "Search") return false; int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4); if (cloaked != 0) return false; RECT r; if (!GetWindowRect(h, out r)) return false; return (r.Right - r.Left) > 220 && (r.Bottom - r.Top) > 160; } public static string GetActiveTitle() { IntPtr fg = GetForegroundWindow(); if (IsReal(fg)) return GetTitle(fg); IntPtr best = IntPtr.Zero; EnumWindows(delegate(IntPtr h, IntPtr l) { if (!IsReal(h)) return true; best = h; return false; }, IntPtr.Zero); return best != IntPtr.Zero ? GetTitle(best) : GetTitle(fg); } }'; [WinUtil]::GetActiveTitle()`;
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
@@ -489,8 +489,45 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
       }
 
       if (mapping.type === 'binary') {
+        const resolveDesktopBinaryPath = (binName) => {
+          const low = String(binName || '').toLowerCase().trim();
+          const pf = process.env.ProgramFiles || 'C:\\Program Files';
+          const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+          const local = process.env.LOCALAPPDATA || '';
+          const candidatesByBin = {
+            'chrome.exe': [
+              path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+              path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+              path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+            ],
+            'msedge.exe': [
+              path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+              path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+              path.join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+            ],
+            'firefox.exe': [
+              path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+              path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
+            ],
+            'brave.exe': [
+              path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+              path.join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+            ],
+          };
+          const list = candidatesByBin[low] || [];
+          for (const p of list) {
+            if (p && fs.existsSync(p)) return p;
+          }
+          if (low === 'wt.exe' && local) {
+            const wt = path.join(local, 'Microsoft', 'WindowsApps', 'wt.exe');
+            if (fs.existsSync(wt)) return wt;
+          }
+          return binName;
+        };
+
+        const resolvedBin = resolveDesktopBinaryPath(mapping.binary);
         let spawnError = null;
-        const child = spawn(mapping.binary, mapping.args || [], {
+        const child = spawn(resolvedBin, mapping.args || [], {
           shell: false,
           detached: true,
           stdio: 'ignore'
@@ -499,6 +536,15 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
           spawnError = err.message;
         });
         await new Promise(r => setTimeout(r, 120));
+        if (spawnError && mapping.fallbackUrl) {
+          try {
+            await shell.openExternal(mapping.fallbackUrl);
+            const fbVerify = await verifyProcessAppeared(mapping.expected || [mapping.binary], 6000);
+            if (fbVerify.verified) {
+              return { success: true, status: 'succeeded', app: target, method: 'fallback_url', pid: fbVerify.pid || null };
+            }
+          } catch (_) {}
+        }
         if (spawnError) {
           return { success: false, status: 'failed', error: `Spawn error: ${spawnError}`, app: target };
         }
@@ -508,7 +554,7 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
         if (!verify.verified) {
           return { success: false, status: 'sent_not_verified', error: verify.error || 'Process or window did not appear within 8 seconds', app: target };
         }
-        return { success: true, status: 'succeeded', app: target, method: 'spawn_binary', pid: verify.pid || child.pid };
+        return { success: true, status: 'succeeded', app: target, method: 'spawn_binary', path: resolvedBin, pid: verify.pid || child.pid };
       }
 
       if (mapping.type === 'special' && target === 'claude') {
@@ -735,24 +781,23 @@ async function safeTypeInput(payload) {
     return { success: true, text, enter: pressEnter, verified: isForegroundVerified };
   }
 
-  const psScript = selectAll
-    ? `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 60; $ws.SendKeys('^a'); Start-Sleep -Milliseconds 45; $ws.SendKeys('${pasteToken}${enterToken}')`
-    : `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 70; $ws.SendKeys('${pasteToken}${enterToken}')`;
-
-  const execRes = await new Promise((resolve) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
-      { shell: false, windowsHide: true },
-      (err) => {
-        if (err) {
-          resolve({ success: false, error: err.message });
-        } else {
-          resolve({ success: true, text, enter: pressEnter });
-        }
-      }
-    );
-  });
+  const res = await callResidentWinWorker({ op: 'send_keys', keys: selectAll ? `^a|${pasteToken}${enterToken}` : `${pasteToken}${enterToken}` }, 4500);
+  const execRes = res.ok
+    ? { success: true, text, enter: pressEnter }
+    : await new Promise((resolve) => {
+        const psScript = selectAll
+          ? `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 60; $ws.SendKeys('^a'); Start-Sleep -Milliseconds 45; $ws.SendKeys('${pasteToken}${enterToken}')`
+          : `$ws = New-Object -ComObject WScript.Shell; Start-Sleep -Milliseconds 70; $ws.SendKeys('${pasteToken}${enterToken}')`;
+        execFile(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+          { shell: false, windowsHide: true },
+          (err) => {
+            if (err) resolve({ success: false, error: err.message });
+            else resolve({ success: true, text, enter: pressEnter });
+          }
+        );
+      });
 
   // Restore previous clipboard shortly after paste completes
   if (hasClipboard) {
@@ -1420,6 +1465,339 @@ function sanitizeControlChars(raw) {
   return out;
 }
 
+const SINBHA_RESIDENT_WORKER_SCRIPT = `
+$ErrorActionPreference = 'SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class WinFast {
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, IntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  public static string Clean(string s, int maxLen) {
+    if (string.IsNullOrEmpty(s)) return "";
+    StringBuilder sb = new StringBuilder(Math.Min(s.Length, maxLen));
+    foreach (char ch in s) {
+      if (sb.Length >= maxLen) break;
+      if (ch == 13 || ch == 10 || ch == 9) sb.Append((char)32);
+      else if (ch >= 32) sb.Append(ch);
+    }
+    return sb.ToString().Trim();
+  }
+  public static string GetTitle(IntPtr h) {
+    if (h == IntPtr.Zero) return "";
+    StringBuilder sb = new StringBuilder(256);
+    GetWindowText(h, sb, 256);
+    return sb.ToString().Trim();
+  }
+  public static bool IsOwn(string t) {
+    return t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What");
+  }
+  public static bool IsReal(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
+    if ((GetWindowLong(h, -20) & 0x00000080) != 0) return false;
+    string t = GetTitle(h);
+    if (string.IsNullOrEmpty(t) || IsOwn(t)) return false;
+    if (t == "Toast" || t == "PopupHost" || t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI" || t == "Search") return false;
+    int cloaked = 0;
+    DwmGetWindowAttribute(h, 14, out cloaked, 4);
+    if (cloaked != 0) return false;
+    RECT r;
+    if (!GetWindowRect(h, out r)) return false;
+    return (r.Right - r.Left) > 220 && (r.Bottom - r.Top) > 160;
+  }
+  public static IntPtr FindTarget() {
+    IntPtr fg = GetForegroundWindow();
+    if (IsReal(fg)) return fg;
+    IntPtr best = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsReal(h)) return true;
+      best = h;
+      return false;
+    }, IntPtr.Zero);
+    return best != IntPtr.Zero ? best : fg;
+  }
+}
+'
+[WinFast]::SetProcessDPIAware() | Out-Null
+$wshell = New-Object -ComObject WScript.Shell
+$sensKws = @(${DESKTOP_SENSITIVE_WINDOW_KEYWORDS.map((k) => `"${k.replace(/"/g, '')}"`).join(', ')})
+function Test-IsSensitiveTitle([string]$t) {
+  if (-not $t) { return $false }
+  $lt = $t.ToLower().Trim()
+  if ($lt.EndsWith('.env') -or $lt.Contains(' - .env') -or $lt.Contains('\\.env') -or $lt.Contains('/.env')) { return $true }
+  foreach ($kw in $sensKws) { if ($lt.Contains($kw)) { return $true } }
+  return $false
+}
+[Console]::Out.WriteLine('__WORKER_READY__')
+[Console]::Out.Flush()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if (-not $line.Trim()) { continue }
+  $reqId = ''
+  try {
+    $req = $line | ConvertFrom-Json
+    $reqId = [string]$req.id
+    $op = [string]$req.op
+    $outObj = $null
+    if ($op -eq 'focus') {
+      $hwnd = [WinFast]::FindTarget()
+      $fgNow = [WinFast]::GetForegroundWindow()
+      if ($hwnd -ne [IntPtr]::Zero -and $hwnd -ne $fgNow) { [WinFast]::SetForegroundWindow($hwnd) | Out-Null }
+      $outObj = @{ title = [WinFast]::GetTitle($hwnd) }
+    } elseif ($op -eq 'click_point') {
+      $cx = [int]$req.x; $cy = [int]$req.y
+      [WinFast]::SetCursorPos($cx, $cy) | Out-Null
+      Start-Sleep -Milliseconds 30
+      [WinFast]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+      Start-Sleep -Milliseconds 25
+      [WinFast]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+      $outObj = @{ success = $true; x = $cx; y = $cy }
+    } elseif ($op -eq 'scroll') {
+      $delta = [int]$req.delta
+      [WinFast]::mouse_event(0x0800, 0, 0, $delta, [IntPtr]::Zero)
+      $outObj = @{ success = $true }
+    } elseif ($op -eq 'media_key') {
+      [WinFast]::keybd_event(0xB3, 0, 0, [UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 25
+      [WinFast]::keybd_event(0xB3, 0, 2, [UIntPtr]::Zero)
+      $outObj = @{ success = $true; action = 'media_play_pause' }
+    } elseif ($op -eq 'send_keys') {
+      $kstr = [string]$req.keys
+      if ($kstr.Contains('^a|')) {
+        $rest = $kstr.Substring(3)
+        Start-Sleep -Milliseconds 35
+        $wshell.SendKeys('^a')
+        Start-Sleep -Milliseconds 35
+        if ($rest) { $wshell.SendKeys($rest) }
+      } elseif ($kstr) {
+        Start-Sleep -Milliseconds 40
+        $wshell.SendKeys($kstr)
+      }
+      $outObj = @{ success = $true }
+    } elseif ($op -eq 'capture_screen') {
+      $hwnd = [WinFast]::FindTarget()
+      $fgTitle = [WinFast]::GetTitle($hwnd)
+      if (Test-IsSensitiveTitle $fgTitle) {
+        $outObj = @{ success = $false; blocked = $true; window_title = $fgTitle }
+      } else {
+        $w = [WinFast]::GetSystemMetrics(0)
+        $h = [WinFast]::GetSystemMetrics(1)
+        $bmp = New-Object System.Drawing.Bitmap($w, $h)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+        $g.Dispose()
+        $scale = [Math]::Min(1024.0 / [Math]::Max($w, 1), 1.0)
+        $tw = [Math]::Max(1, [int]($w * $scale))
+        $th = [Math]::Max(1, [int]($h * $scale))
+        $scaled = if ($scale -lt 0.99) { New-Object System.Drawing.Bitmap($bmp, $tw, $th) } else { $bmp }
+        $ms = New-Object System.IO.MemoryStream
+        $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]68)
+        $scaled.Save($ms, $codec, $encParams)
+        $b64 = [Convert]::ToBase64String($ms.ToArray())
+        $ms.Dispose()
+        if ($scaled -ne $bmp) { $scaled.Dispose() }
+        $bmp.Dispose()
+        $outObj = @{ success = $true; base64 = $b64; width = $tw; height = $th; window_title = $fgTitle }
+      }
+    } elseif ($op -eq 'dump_tree') {
+      $hwnd = [WinFast]::FindTarget()
+      $title = [WinFast]::GetTitle($hwnd)
+      $sw = [WinFast]::GetSystemMetrics(0)
+      $sh = [WinFast]::GetSystemMetrics(1)
+      $nodes = New-Object System.Collections.ArrayList
+      $visLines = New-Object System.Collections.ArrayList
+      if ($hwnd -ne [IntPtr]::Zero -and -not (Test-IsSensitiveTitle $title)) {
+        try {
+          $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+          if ($root -ne $null) {
+            $tw = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+            $stack = New-Object System.Collections.Generic.Stack[System.Windows.Automation.AutomationElement]
+            $stack.Push($root)
+            $swTimer = [System.Diagnostics.Stopwatch]::StartNew()
+            $visited = 0
+            while ($stack.Count -gt 0 -and $visited -lt 360 -and $nodes.Count -lt 130 -and $swTimer.ElapsedMilliseconds -lt 700) {
+              $el = $stack.Pop()
+              if ($null -eq $el) { continue }
+              $visited++
+              try {
+                $c = $el.Current
+                if (-not $c.IsOffscreen -and $c.IsEnabled) {
+                  $name = [WinFast]::Clean($c.Name, 240)
+                  $ct = if ($c.ControlType -and $c.ControlType.ProgrammaticName) { $c.ControlType.ProgrammaticName.Replace('ControlType.', '') } else { '' }
+                  $isInteractive = $ct -in @('Button','Edit','CheckBox','RadioButton','ComboBox','ListItem','MenuItem','TabItem','Hyperlink','ToggleSwitch','Slider','Document')
+                  $isCheckable = $false; $isChecked = $false
+                  try { $tp = $null; if ($el.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$tp) -and $null -ne $tp) { $isCheckable = $true; $isChecked = ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On); $isInteractive = $true } } catch {}
+                  $valText = ''
+                  if (-not [bool]$c.IsPassword -and $ct -in @('Edit','Document')) {
+                    try { $vp = $null; if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp) -and $null -ne $vp) { $rawV = [string]$vp.Current.Value; if ($rawV) { $valText = [WinFast]::Clean($rawV, 1600) } } } catch {}
+                    if (-not $valText) { try { $txtP = $null; if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$txtP) -and $null -ne $txtP) { $rawT = [string]$txtP.DocumentRange.GetText(2000); if ($rawT) { $valText = [WinFast]::Clean($rawT, 1600) } } } catch {} }
+                  }
+                  if ($name -and $visLines.Count -lt 240) { [void]$visLines.Add($name) }
+                  if ($valText -and $visLines.Count -lt 240) { [void]$visLines.Add($valText) }
+                  if ($isInteractive -or $name -or $valText) {
+                    $rect = $c.BoundingRectangle; $cx = -1; $cy = -1
+                    if (-not [double]::IsInfinity($rect.Width) -and $rect.Width -gt 2 -and $rect.Height -gt 2) { $cx = [int]($rect.Left + ($rect.Width / 2)); $cy = [int]($rect.Top + ($rect.Height / 2)) }
+                    if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 130) {
+                      $isPwd = [bool]$c.IsPassword
+                      [void]$nodes.Add(@{ name = $name; value = if ($isPwd) { '[PASSWORD]' } else { $valText }; role = $ct; automation_id = if ($c.AutomationId) { $c.AutomationId } else { '' }; is_clickable = ($ct -ne 'Edit' -and $ct -ne 'Document'); is_editable = ($ct -eq 'Edit' -or $ct -eq 'Document'); is_checkable = $isCheckable; is_checked = $isChecked; is_password = $isPwd; bounds = @{ center_x = $cx; center_y = $cy } })
+                    }
+                  }
+                }
+                # Push sibling/child reversed so DFS preserves top-to-bottom order (never walk past root siblings)
+                if ($el -ne $root) {
+                  $sib = $tw.GetNextSibling($el)
+                  if ($null -ne $sib) { $stack.Push($sib) }
+                }
+                $ch = $tw.GetFirstChild($el)
+                if ($null -ne $ch) { $stack.Push($ch) }
+              } catch {}
+            }
+          }
+        } catch {}
+      }
+      $outObj = @{ window_title = $title; hwnd_num = [int64]$hwnd; screen_width = $sw; screen_height = $sh; nodes = $nodes; visible_text = ($visLines -join [Environment]::NewLine) }
+    }
+    $jsonOut = (@{ id = $reqId; ok = $true; data = $outObj } | ConvertTo-Json -Depth 6 -Compress)
+    [Console]::Out.WriteLine($jsonOut)
+    [Console]::Out.Flush()
+  } catch {
+    $errJson = (@{ id = $reqId; ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress)
+    [Console]::Out.WriteLine($errJson)
+    [Console]::Out.Flush()
+  }
+}
+`;
+
+let _winWorkerProc = null;
+let _winWorkerReady = false;
+let _winWorkerBuffer = '';
+let _winWorkerReqSeq = 0;
+let _winWorkerQueue = Promise.resolve();
+let _winWorkerPending = null;
+
+function _resetWinWorker() {
+  if (_winWorkerProc) {
+    try { _winWorkerProc.kill(); } catch (_) {}
+  }
+  _winWorkerProc = null;
+  _winWorkerReady = false;
+  _winWorkerBuffer = '';
+  if (_winWorkerPending) {
+    const p = _winWorkerPending;
+    _winWorkerPending = null;
+    clearTimeout(p.timer);
+    p.resolve({ ok: false, error: 'Worker reset' });
+  }
+}
+
+function _ensureWinWorker() {
+  if (process.platform !== 'win32') return null;
+  if (_winWorkerProc && !_winWorkerProc.killed && _winWorkerProc.exitCode === null) {
+    return _winWorkerProc;
+  }
+  _resetWinWorker();
+  try {
+    const workerPath = path.join(os.tmpdir(), 'sinbha_win_worker_1455.ps1');
+    fs.writeFileSync(workerPath, SINBHA_RESIDENT_WORKER_SCRIPT, 'utf8');
+    const proc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', workerPath],
+      { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }
+    );
+    proc.unref();
+    if (proc.stdin && proc.stdin.unref) proc.stdin.unref();
+    if (proc.stdout && proc.stdout.unref) proc.stdout.unref();
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      _winWorkerBuffer += chunk;
+      let nlIdx;
+      while ((nlIdx = _winWorkerBuffer.indexOf('\n')) !== -1) {
+        const line = _winWorkerBuffer.slice(0, nlIdx).trim();
+        _winWorkerBuffer = _winWorkerBuffer.slice(nlIdx + 1);
+        if (!line) continue;
+        if (line === '__WORKER_READY__') {
+          _winWorkerReady = true;
+          continue;
+        }
+        if (_winWorkerPending) {
+          try {
+            const parsed = JSON.parse(sanitizeControlChars(line));
+            if (String(parsed.id) === String(_winWorkerPending.id)) {
+              const p = _winWorkerPending;
+              _winWorkerPending = null;
+              clearTimeout(p.timer);
+              p.resolve(parsed.ok ? { ok: true, data: parsed.data } : { ok: false, error: parsed.error || 'Worker op failed' });
+            }
+          } catch (_) {}
+        }
+      }
+    });
+    proc.on('exit', () => {
+      if (_winWorkerProc === proc) _resetWinWorker();
+    });
+    proc.on('error', () => {
+      if (_winWorkerProc === proc) _resetWinWorker();
+    });
+    _winWorkerProc = proc;
+    return proc;
+  } catch (_) {
+    return null;
+  }
+}
+
+function callResidentWinWorker(payload, timeoutMs = 8000) {
+  if (process.platform !== 'win32') {
+    return Promise.resolve({ ok: false, error: 'Not Windows' });
+  }
+  const runTask = () => new Promise((resolve) => {
+    const proc = _ensureWinWorker();
+    if (!proc || !proc.stdin || proc.stdin.destroyed) {
+      return resolve({ ok: false, error: 'Worker unavailable' });
+    }
+    const id = `w_${++_winWorkerReqSeq}`;
+    const timer = setTimeout(() => {
+      if (_winWorkerPending && _winWorkerPending.id === id) {
+        _resetWinWorker();
+      }
+      resolve({ ok: false, error: 'Worker timeout' });
+    }, timeoutMs);
+    _winWorkerPending = { id, resolve, timer };
+    try {
+      proc.stdin.write(JSON.stringify({ id, ...payload }) + '\n', 'utf8');
+    } catch (e) {
+      if (_winWorkerPending && _winWorkerPending.id === id) {
+        clearTimeout(timer);
+        _winWorkerPending = null;
+      }
+      _resetWinWorker();
+      resolve({ ok: false, error: e.message });
+    }
+  });
+  _winWorkerQueue = _winWorkerQueue.then(runTask, runTask);
+  return _winWorkerQueue;
+}
+
 function runStaticPowershellJson(script, timeoutMs = 4500) {
   return new Promise((resolve) => {
     const encoded = encodePowershellUtf16(script);
@@ -1444,6 +1822,29 @@ function runStaticPowershellJson(script, timeoutMs = 4500) {
 }
 
 async function dumpDesktopUiTree() {
+  const fastRes = await callResidentWinWorker({ op: 'dump_tree' }, 9500);
+  if (fastRes.ok && fastRes.data) {
+    const fd = fastRes.data;
+    const fNodes = Array.isArray(fd.nodes) ? fd.nodes : (fd.nodes ? [fd.nodes] : []);
+    if (isSensitiveDesktopWindow(fd.window_title)) {
+      return {
+        success: false,
+        blocked: true,
+        error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+        window_title: fd.window_title,
+        message: `Desktop control blocked for privacy: active window '${fd.window_title}' appears sensitive.`
+      };
+    }
+    return {
+      success: true,
+      window_title: fd.window_title || 'Windows Desktop',
+      hwnd_num: fd.hwnd_num || 0,
+      screen_width: Number(fd.screen_width) || 1920,
+      screen_height: Number(fd.screen_height) || 1080,
+      nodes: fNodes,
+      visible_text: String(fd.visible_text || '')
+    };
+  }
   const psScript = `
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -1666,7 +2067,11 @@ if ($hwnd -ne [IntPtr]::Zero) {
   };
 }
 
-function focusTargetDesktopWindow() {
+async function focusTargetDesktopWindow() {
+  const fastRes = await callResidentWinWorker({ op: 'focus' }, 4500);
+  if (fastRes.ok && fastRes.data && typeof fastRes.data.title === 'string') {
+    return fastRes.data.title;
+  }
   const psScript = `
 Add-Type -TypeDefinition '
 using System;
@@ -1732,11 +2137,15 @@ $t = [WinFocus]::FocusBest()
   return runStaticPowershellJson(psScript, 3000).then((r) => (r.ok && r.data ? r.data.title : ''));
 }
 
-function safeClickDesktopPoint(rawX, rawY) {
+async function safeClickDesktopPoint(rawX, rawY) {
   const x = Math.round(Number(rawX));
   const y = Math.round(Number(rawY));
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 8192 || y > 4320) {
-    return Promise.resolve({ success: false, error: 'Invalid screen coordinates' });
+    return { success: false, error: 'Invalid screen coordinates' };
+  }
+  const fastRes = await callResidentWinWorker({ op: 'click_point', x, y }, 4000);
+  if (fastRes.ok) {
+    return { success: true, message: `Clicked (${x}, ${y})`, x, y };
   }
   const psScript = `
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MouseAct { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, IntPtr dwExtraInfo); }'
@@ -1754,9 +2163,13 @@ Start-Sleep -Milliseconds 30
   );
 }
 
-function safeScrollDesktop(direction) {
+async function safeScrollDesktop(direction) {
   const isUp = String(direction || '').toLowerCase() === 'up' || String(direction || '').toLowerCase() === 'backward';
   const delta = isUp ? 360 : -360;
+  const fastRes = await callResidentWinWorker({ op: 'scroll', delta }, 3500);
+  if (fastRes.ok) {
+    return { success: true, message: `Scrolled ${isUp ? 'up' : 'down'}` };
+  }
   const psScript = `
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class WheelAct { [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, IntPtr dwExtraInfo); }'
 [WheelAct]::mouse_event(0x0800, 0, 0, ${delta}, [IntPtr]::Zero)
@@ -1768,6 +2181,27 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
 }
 
 async function captureDesktopScreenBase64() {
+  const fastRes = await callResidentWinWorker({ op: 'capture_screen' }, 8000);
+  if (fastRes.ok && fastRes.data) {
+    const winTitleFast = String(fastRes.data.window_title || '');
+    if (fastRes.data.blocked || isSensitiveDesktopWindow(winTitleFast)) {
+      return {
+        success: false,
+        blocked: true,
+        error: 'NEVER_TOUCH_WINDOW_BLOCKED',
+        message: `Screenshot refused on sensitive window '${winTitleFast}'.`
+      };
+    }
+    if (fastRes.data.base64) {
+      return {
+        success: true,
+        base64: fastRes.data.base64,
+        width: fastRes.data.width,
+        height: fastRes.data.height,
+        window_title: winTitleFast || 'Windows Desktop'
+      };
+    }
+  }
   const kwLiterals = DESKTOP_SENSITIVE_WINDOW_KEYWORDS.map((k) => `"${k.replace(/"/g, '')}"`).join(', ');
   const psScript = `
 Add-Type -AssemblyName System.Drawing
@@ -1868,7 +2302,11 @@ if ($isBlocked) {
   };
 }
 
-function sendDesktopMediaKey() {
+async function sendDesktopMediaKey() {
+  const fastRes = await callResidentWinWorker({ op: 'media_key' }, 3000);
+  if (fastRes.ok) {
+    return { success: true, message: 'Toggled media playback on Windows.' };
+  }
   const psScript = `
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class MediaAct { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'
 [MediaAct]::keybd_event(0xB3, 0, 0, [UIntPtr]::Zero)

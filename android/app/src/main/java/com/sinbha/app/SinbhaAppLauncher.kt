@@ -1,5 +1,6 @@
 package com.sinbha.app
 
+import android.app.ActivityOptions
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -402,13 +403,20 @@ object SinbhaAppLauncher {
             }
         }
 
-        // --- Route 2: overlay_window (SYSTEM_ALERT_WINDOW BAL exemption) ---
+        // --- Route 2: overlay_window (SYSTEM_ALERT_WINDOW BAL exemption, Android 14+ BAL opt-in) ---
         if (canOverlay) {
             try {
                 val overlayIntent = Intent(launchIntent).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
-                context.startActivity(overlayIntent)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                        .toBundle()
+                    context.startActivity(overlayIntent, opts)
+                } else {
+                    context.startActivity(overlayIntent)
+                }
                 return LaunchResult(
                     success = true,
                     app = appName,
@@ -529,13 +537,17 @@ object SinbhaAppLauncher {
 
         intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
         val res = launchIntentWithRouteLadder(context, targetName, "com.android.settings", intent, "settings_intent")
-        if (res.success || res.needsTap) return res
+        if (res.success) return res
 
-        // Fallback to general settings if specific subpage failed
-        val fallbackIntent = Intent(Settings.ACTION_SETTINGS).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        // Fallback to general settings if specific subpage was blocked on OEM ROMs
+        if (!cleanPage.equals("settings", ignoreCase = true)) {
+            val fallbackIntent = Intent(Settings.ACTION_SETTINGS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            val fbRes = launchIntentWithRouteLadder(context, "Settings", "com.android.settings", fallbackIntent, "settings_intent_fallback")
+            if (fbRes.success || fbRes.needsTap) return fbRes
         }
-        return launchIntentWithRouteLadder(context, "Settings", "com.android.settings", fallbackIntent, "settings_intent_fallback")
+        return res
     }
 
     private fun showTapToOpenNotification(context: Context, appName: String, launchIntent: Intent) {
