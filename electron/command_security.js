@@ -1967,7 +1967,7 @@ public class WinScreen {
     if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
     string t = GetTitle(h);
     if (string.IsNullOrEmpty(t) || IsSinbhaOwnWindow(t)) return false;
-    if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false;
+    if (t == "Toast" || t == "PopupHost" || t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI" || t == "Search") return false;
     int cloaked = 0;
     DwmGetWindowAttribute(h, 14, out cloaked, 4);
     if (cloaked != 0) return false;
@@ -2192,7 +2192,7 @@ public class WinFocus {
     if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
     string t = GetTitle(h);
     if (string.IsNullOrEmpty(t) || t == "SINBHA Bird Overlay" || t == "SINBHA" || t.StartsWith("SINBHA - Personal Habit") || t.StartsWith("SINBHA - What")) return false;
-    if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false;
+    if (t == "Toast" || t == "PopupHost" || t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI" || t == "Search") return false;
     int cloaked = 0;
     DwmGetWindowAttribute(h, 14, out cloaked, 4);
     if (cloaked != 0) return false;
@@ -2311,7 +2311,7 @@ public class DpiScr {
     if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h)) return false;
     string t = GetTitle(h);
     if (string.IsNullOrEmpty(t) || IsOwn(t)) return false;
-    if (t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI") return false;
+    if (t == "Toast" || t == "PopupHost" || t == "Program Manager" || t == "Windows Input Experience" || t.StartsWith("Default IME") || t == "MSCTFIME UI" || t == "Search") return false;
     int cloaked = 0; DwmGetWindowAttribute(h, 14, out cloaked, 4);
     if (cloaked != 0) return false;
     RECT r; if (!GetWindowRect(h, out r)) return false;
@@ -2441,6 +2441,123 @@ $isFs = (-not $isOwn) -and [FsCheck]::IsFullscreen()
   return runStaticPowershellJson(psScript, 2000).then((r) => (r.ok && r.data ? r.data : { active: false }));
 }
 
+async function safeSetDesktopVolume(level) {
+  const clean = String(level || 'high').trim().toLowerCase();
+  const parsed = Number.parseInt(clean, 10);
+  let tapsDown = 0;
+  let tapsUp = 0;
+  let toggleMute = false;
+  if (clean === 'mute') {
+    toggleMute = true;
+  } else if (Number.isFinite(parsed) && String(parsed) === clean) {
+    const pct = Math.max(0, Math.min(100, parsed));
+    tapsDown = 50;
+    tapsUp = Math.round(pct / 2);
+  } else if (clean === 'max' || clean === 'full') {
+    tapsUp = 50;
+  } else if (clean === 'high' || clean === 'loud') {
+    tapsDown = 50;
+    tapsUp = 42;
+  } else if (clean === 'medium' || clean === 'mid' || clean === 'normal') {
+    tapsDown = 50;
+    tapsUp = 25;
+  } else if (clean === 'low') {
+    tapsDown = 50;
+    tapsUp = 12;
+  } else if (clean === 'down' || clean === 'quieter' || clean === 'lower' || clean === 'decrease') {
+    tapsDown = 6;
+  } else {
+    tapsUp = 6;
+  }
+
+  const psScript = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class VolAct { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); public static void Tap(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); } }'
+if (${toggleMute ? '$true' : '$false'}) {
+  [VolAct]::Tap(0xAD)
+} else {
+  for ($i = 0; $i -lt ${tapsDown}; $i++) { [VolAct]::Tap(0xAE) }
+  for ($j = 0; $j -lt ${tapsUp}; $j++) { [VolAct]::Tap(0xAF) }
+}
+@{ success = $true; action = "set_volume" } | ConvertTo-Json -Compress
+`.trim();
+  const r = await runStaticPowershellJson(psScript, 4000);
+  return r.ok ? { success: true, action: 'set_volume', level: clean, message: `Set Windows volume to '${clean}'.` } : { success: false, error: r.error || 'VOLUME_FAILED' };
+}
+
+async function safeSwipeDesktop(direction) {
+  const dir = String(direction || 'down').trim().toLowerCase();
+  if (dir === 'up' || dir === 'down' || dir === 'forward' || dir === 'backward') {
+    return safeScrollDesktop(dir === 'backward' ? 'up' : (dir === 'up' ? 'up' : 'down'));
+  }
+  const hDelta = dir === 'left' ? -360 : 360;
+  const psScript = `
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class HWheelAct { [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, IntPtr dwExtraInfo); }'
+[HWheelAct]::mouse_event(0x01000, 0, 0, ${hDelta}, [IntPtr]::Zero)
+@{ success = $true; direction = "${dir === 'left' ? 'left' : 'right'}" } | ConvertTo-Json -Compress
+`.trim();
+  const r = await runStaticPowershellJson(psScript, 3000);
+  return r.ok ? { success: true, action: 'swipe', direction: dir, message: `Swiped ${dir} on Windows.` } : { success: false, error: r.error || 'SWIPE_FAILED' };
+}
+
+async function safeClearDesktopText() {
+  const r1 = await safePressKeys('ctrl+a');
+  if (!r1.success) return r1;
+  await new Promise((r) => setTimeout(r, 40));
+  const r2 = await safePressKeys('delete');
+  return r2.success ? { success: true, action: 'clear_text', message: 'Cleared active text field on Windows.' } : r2;
+}
+
+async function safeCloseDesktopApp(targetHint, focusedTitle) {
+  const rawHint = String(targetHint || '').trim().toLowerCase();
+  const protectedHints = ['sinbha', 'antigravity', 'code', 'vscode', 'explorer', 'shell', 'taskmgr', 'task manager', 'cmd', 'powershell', 'terminal'];
+  if (rawHint && protectedHints.some((p) => rawHint === p)) {
+    return { success: false, error: 'PROTECTED_APP_CLOSE_REFUSED', message: `Refused to close protected system/IDE app '${rawHint}'.` };
+  }
+  const safeProcessMap = {
+    calculator: 'CalculatorApp',
+    calc: 'CalculatorApp',
+    notepad: 'Notepad',
+    chrome: 'chrome',
+    'google chrome': 'chrome',
+    edge: 'msedge',
+    'microsoft edge': 'msedge',
+    whatsapp: 'WhatsApp',
+    spotify: 'Spotify',
+    chatgpt: 'ChatGPT',
+    claude: 'Claude',
+    paint: 'mspaint',
+  };
+  if (rawHint && safeProcessMap[rawHint]) {
+    const procName = safeProcessMap[rawHint];
+    const psScript = `
+$procs = Get-Process -Name "${procName}" -ErrorAction SilentlyContinue
+$closed = 0
+foreach ($p in $procs) {
+  if ($p.MainWindowHandle -ne [IntPtr]::Zero) {
+    $null = $p.CloseMainWindow()
+    $closed++
+  }
+}
+if ($closed -eq 0 -and $procs) {
+  foreach ($p in $procs) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; $closed++ }
+}
+@{ success = ($closed -gt 0); closed = $closed; process = "${procName}" } | ConvertTo-Json -Compress
+`.trim();
+    const res = await runStaticPowershellJson(psScript, 4000);
+    if (res.ok && res.data && res.data.success) {
+      return { success: true, action: 'close_app', target: rawHint, message: `Closed '${rawHint}' on Windows.` };
+    }
+    return { success: false, error: 'APP_NOT_RUNNING', message: `No running window found for '${rawHint}'.` };
+  }
+  // Fallback: Alt+F4 only on verified non-sensitive non-IDE foreground window
+  const lowFg = String(focusedTitle || '').toLowerCase();
+  if (!lowFg || lowFg.includes('antigravity') || lowFg.includes('visual studio code') || lowFg.includes('sinbha') || isSensitiveDesktopWindow(lowFg)) {
+    return { success: false, error: 'PROTECTED_WINDOW_CLOSE_REFUSED', message: `Refused to close active window '${focusedTitle}'.` };
+  }
+  const kRes = await safePressKeys('alt+f4');
+  return kRes.success ? { success: true, action: 'close_app', target: focusedTitle, message: `Closed '${focusedTitle}' on Windows.` } : kRes;
+}
+
 async function safeDesktopScreenAction(payload) {
   const p = (payload && typeof payload === 'object') ? payload : {};
   const action = String(p.action || 'dump_tree').trim().toLowerCase();
@@ -2454,7 +2571,10 @@ async function safeDesktopScreenAction(payload) {
   if (action === 'media_control' || action === 'media_play_pause') {
     return sendDesktopMediaKey();
   }
-
+  if (action === 'set_volume' || action === 'volume_control' || action === 'volume_up' || action === 'volume_down' || action === 'volume_max' || action === 'volume_mute') {
+    const lvl = action === 'volume_up' ? 'up' : (action === 'volume_down' ? 'down' : (action === 'volume_max' ? 'max' : (action === 'volume_mute' ? 'mute' : (p.level || p.volume || p.target || 'high'))));
+    return safeSetDesktopVolume(lvl);
+  }
   if (action === 'open_app') {
     return safeLaunchDesktopApp(p.package || p.app || p.target || p.text || '');
   }
@@ -2466,9 +2586,9 @@ async function safeDesktopScreenAction(payload) {
   }
 
   const knownInteractiveActions = new Set([
-    'type_text', 'select_all_type', 'press_keys',
-    'scroll', 'scroll_forward', 'scroll_backward',
-    'press_back', 'click_point', 'tap_coordinates',
+    'type_text', 'select_all_type', 'clear_text', 'remove_text', 'erase', 'press_keys',
+    'scroll', 'scroll_forward', 'scroll_backward', 'scroll_left', 'scroll_right', 'swipe',
+    'press_back', 'close_app', 'click_point', 'tap_coordinates',
     'click_element', 'tap_element'
   ]);
   if (!knownInteractiveActions.has(action)) {
@@ -2526,12 +2646,27 @@ async function safeDesktopScreenAction(payload) {
       foregroundTitleHint: focusedTitle
     });
   }
+  if (action === 'clear_text' || action === 'remove_text' || action === 'erase') {
+    return safeClearDesktopText();
+  }
+  if (action === 'close_app') {
+    return safeCloseDesktopApp(p.package || p.app || p.target || '', focusedTitle);
+  }
   if (action === 'press_keys') {
     return safePressKeys(p.keys || 'enter');
   }
   if (action === 'scroll' || action === 'scroll_forward' || action === 'scroll_backward') {
     const dir = p.direction || (action === 'scroll_backward' ? 'up' : 'down');
     return safeScrollDesktop(dir);
+  }
+  if (action === 'scroll_left') {
+    return safeSwipeDesktop('left');
+  }
+  if (action === 'scroll_right') {
+    return safeSwipeDesktop('right');
+  }
+  if (action === 'swipe') {
+    return safeSwipeDesktop(p.direction || p.target || 'left');
   }
   if (action === 'press_back') {
     return safePressKeys('alt+left');

@@ -168,13 +168,37 @@ COMMON_ANDROID_PACKAGES = {
     "snapchat": "com.snapchat.android",
     "spotify": "com.spotify.music",
     "chrome": "com.android.chrome",
+    "google chrome": "com.android.chrome",
+    "edge": "com.microsoft.emmx",
+    "microsoft edge": "com.microsoft.emmx",
+    "firefox": "org.mozilla.firefox",
+    "brave": "com.brave.browser",
+    "chatgpt": "com.openai.chatgpt",
+    "claude": "com.anthropic.claude",
+    "gemini": "com.google.android.apps.bard",
     "gmail": "com.google.android.gm",
     "maps": "com.google.android.apps.maps",
     "settings": "com.android.settings",
     "camera": "com.android.camera",
     "files": "com.google.android.documentsui",
+    "file manager": "com.android.filemanager",
     "calculator": "com.google.android.calculator",
     "telegram": "org.telegram.messenger",
+    "truecaller": "com.truecaller",
+    "messages": "com.google.android.apps.messaging",
+    "contacts": "com.google.android.contacts",
+    "phone": "com.google.android.dialer",
+    "dialer": "com.google.android.dialer",
+    "clock": "com.google.android.deskclock",
+    "notes": "com.google.android.keep",
+    "keep": "com.google.android.keep",
+    "photos": "com.google.android.apps.photos",
+    "drive": "com.google.android.apps.docs",
+    "play store": "com.android.vending",
+    "playstore": "com.android.vending",
+    "linkedin": "com.linkedin.android",
+    "twitter": "com.twitter.android",
+    "x": "com.twitter.android",
 }
 
 
@@ -259,77 +283,98 @@ def _format_interactive_elements(nodes: list, max_items: int = 50) -> str:
 
 async def call_android_action_model(prompt_text: str, creds: Optional[dict], platform_mode: str = "android") -> str:
     """
-    Sends screen observation prompt to active LLM chain (Groq -> Gemini -> OpenRouter).
-    Reuses persistent HTTP client and falls back cleanly on errors/429s instead of falsely claiming finished.
+    Sends screen observation prompt to active LLM chain (Gemini-first on big UI trees, else Groq -> Gemini -> OpenRouter).
+    Reuses persistent HTTP client and records 429/404 telemetry instead of retrying dead keys.
     """
-    from app.llm_provider_config import build_ordered_provider_chain
+    from app.llm_provider_config import build_ordered_provider_chain, telemetry
     from app.agent_loop import _get_llm_http_client
 
     chain = build_ordered_provider_chain("auto")
     if creds and creds.get("api_key"):
-        # Prioritize caller-provided creds first, then remaining fallbacks
         seen = {(creds.get("provider"), creds.get("model"))}
         ordered = [creds] + [c for c in chain if (c.get("provider"), c.get("model")) not in seen]
     else:
         ordered = chain
+
+    if len(prompt_text or "") > 1200 and ordered:
+        gem_c = [c for c in ordered if (c.get("provider") or "").lower() == "gemini"]
+        oth_c = [c for c in ordered if (c.get("provider") or "").lower() != "gemini"]
+        ordered = gem_c + oth_c
 
     if not ordered:
         return "ACTION: error | message=No AI credentials configured for screen agent"
 
     if platform_mode == "windows":
         sys_msg = (
-            "You are SINBHA Windows Laptop Screen Agent (Jarvis PC Control). You see the active Windows foreground window, "
-            "UI Automation interactive elements, and previous turn context, and choose EXACTLY ONE atomic next action.\n"
-            "Available actions:\n"
-            "- open_app: package=\"<app name e.g. settings, chrome, whatsapp, notepad, spotify>\"\n"
-            "- open_settings: page=\"<settings page e.g. settings, bluetooth, wifi, display, sound>\"\n"
-            "- click_element: target=\"<exact element name from INTERACTIVE ELEMENTS>\"\n"
-            "- click_point: x=<num>, y=<num>\n"
-            "- type_text: text=\"<content>\", press_enter=<true|false>\n"
-            "- press_keys: keys=\"<enter|tab|escape|ctrl+l|ctrl+f|alt+f4>\"\n"
-            "- scroll: direction=\"<down|up>\"\n"
-            "- finished: summary=\"<concise explanation of what was found, opened, or changed on Windows>\"\n"
-            "Rules: 1) Continue seamlessly from CURRENT WINDOW if the user already opened an app in the previous turn; "
-            "do NOT re-open the same app unless needed. "
-            "2) FIRST inspect CURRENT WINDOW, URL, and VISIBLE TEXT: if the requested page, section, or tab is ALREADY open/visible (e.g. goal says 'open problems' and window title is already 'Problems - LeetCode'), IMMEDIATELY output finished! NEVER re-click the exact same button/link listed in STEPS SO FAR. "
-            "3) Click an [INPUT] box (like 'Find a setting') BEFORE typing if not focused, or type_text with press_enter=true. "
-            "4) Look at [TOGGLE ON] / [TOGGLE OFF]: only click if the toggle needs changing, then call finished! "
-            "5) Output ONLY a single JSON object like {\"action\": \"click_element\", \"target\": \"Bluetooth & devices\"}."
+            "You are SINBHA Windows Laptop Autonomous Screen Agent (Jarvis PC Control). You inspect the active window, "
+            "UI Automation interactive elements, visible text, and prior step history, and choose EXACTLY ONE next atomic action.\n"
+            "Available actions (output strict JSON only):\n"
+            "- {\"action\": \"open_app\", \"package\": \"<app e.g. settings, chrome, edge, whatsapp, chatgpt, notepad, calculator, explorer, spotify>\", \"remember\": \"<optional note>\"}\n"
+            "- {\"action\": \"open_url\", \"url\": \"<https://...>\"}\n"
+            "- {\"action\": \"open_settings\", \"page\": \"<settings|bluetooth|wifi|display|sound|apps>\"}\n"
+            "- {\"action\": \"close_app\", \"target\": \"<app name if closing specific non-IDE app>\"}\n"
+            "- {\"action\": \"click_element\", \"target\": \"<exact element name from INTERACTIVE ELEMENTS>\"}\n"
+            "- {\"action\": \"click_point\", \"x\": <int>, \"y\": <int>}\n"
+            "- {\"action\": \"type_text\", \"text\": \"<content>\", \"target\": \"<optional input label>\", \"press_enter\": <true|false>, \"replace_all\": <true|false>}\n"
+            "- {\"action\": \"clear_text\"}\n"
+            "- {\"action\": \"press_keys\", \"keys\": \"<enter|tab|escape|backspace|delete|ctrl+a|ctrl+f|ctrl+l|alt+f4>\"}\n"
+            "- {\"action\": \"scroll\", \"direction\": \"<down|up>\"}\n"
+            "- {\"action\": \"swipe\", \"direction\": \"<left|right|up|down>\"}\n"
+            "- {\"action\": \"wait\", \"seconds\": <2..6>, \"remember\": \"<optional note>\"}\n"
+            "- {\"action\": \"set_volume\", \"level\": \"<max|high|medium|low|up|down|mute|0..100>\"}\n"
+            "- {\"action\": \"media_control\", \"command\": \"<play|pause|toggle>\"}\n"
+            "- {\"action\": \"finished\", \"summary\": \"<complete factual answer including any captured findings>\"}\n"
+            "Critical rules:\n"
+            "1) SCROLL UNTIL FOUND: If a requested contact, chat, video, file, menu item, or setting is NOT visible on the current screen, DO NOT guess or quit—call {\"action\": \"scroll\", \"direction\": \"down\"} repeatedly (up to 6 scrolls) to scan the full list/page until visible!\n"
+            "2) WAIT & REMEMBER FOR AI/WEB REPLIES: After sending a question in ChatGPT/Gemini/web, if the answer is still generating or not yet shown, call {\"action\": \"wait\", \"seconds\": 4}. Once visible, store the answer in \"remember\": \"...\" before moving on to the next sub-task.\n"
+            "3) COMPLETE ALL PARTS: For multi-part goals (e.g. open app A -> send message -> open app B -> ask & wait -> open history -> switch app C & play at high volume), finish EVERY sub-task in sequence before returning finished.\n"
+            "4) Never re-click the exact same element already listed in STEPS SO FAR unless UI changed. Avoid clicking browser address bars unless navigating to a URL.\n"
+            "5) Output ONLY one valid JSON object."
         )
     else:
         sys_msg = (
-            "You are SINBHA Android Screen Agent (Text Skydive). You see the current app, interactive UI elements, "
-            "previous turn context, and visible screen text, and choose EXACTLY ONE atomic next action toward the user's goal.\n"
-            "Available actions:\n"
-            "- open_app: package=\"<android package or app name>\"\n"
-            "- tap_element: target=\"<exact label or content_desc>\"\n"
-            "- tap_coordinates: x=<num>, y=<num>\n"
-            "- type_text: text=\"<content>\"\n"
-            "- scroll_forward\n"
-            "- scroll_backward\n"
-            "- press_back\n"
-            "- press_home\n"
-            "- finished: summary=\"<short factual explanation of what was found, tapped, or toggled on screen>\"\n"
-            "Rules: 1) If target app is ALREADY in CURRENT APP / PREVIOUS TURN, stay on the current screen—do NOT call open_app to reopen it. "
-            "2) FIRST inspect CURRENT APP and VISIBLE TEXT: if the requested page or section is ALREADY open, IMMEDIATELY output finished! NEVER re-tap the exact same element already listed in STEPS SO FAR. "
-            "3) In Settings, tap 'Search settings' first (if visible) before calling type_text; after typing a search query, tap the matching result row (e.g. 'Bluetooth'). "
-            "4) Respect [TOGGLE ON] / [TOGGLE OFF]: to turn a toggle ON when it shows [TOGGLE OFF], tap it once and verify it becomes [TOGGLE ON], then call finished. "
-            "5) Output ONLY a single JSON object like {\"action\": \"tap_element\", \"target\": \"Search settings\"}."
+            "You are SINBHA Android Autonomous Screen Agent (Text Skydive). You see the current app, interactive UI elements, "
+            "visible text, and previous step history, and choose EXACTLY ONE next atomic action.\n"
+            "Available actions (output strict JSON only):\n"
+            "- {\"action\": \"open_app\", \"package\": \"<app name or package e.g. whatsapp, youtube, chrome, chatgpt, calculator, settings, instagram>\", \"remember\": \"<optional note>\"}\n"
+            "- {\"action\": \"open_url\", \"url\": \"<https://...>\"}\n"
+            "- {\"action\": \"close_app\"}\n"
+            "- {\"action\": \"tap_element\", \"target\": \"<exact text or content_desc from INTERACTIVE ELEMENTS>\", \"remember\": \"<optional note>\"}\n"
+            "- {\"action\": \"tap_coordinates\", \"x\": <int>, \"y\": <int>}\n"
+            "- {\"action\": \"type_text\", \"text\": \"<content>\", \"target\": \"<optional field hint>\", \"press_enter\": <true|false>, \"replace_all\": <true|false>}\n"
+            "- {\"action\": \"clear_text\", \"target\": \"<optional field hint>\"}\n"
+            "- {\"action\": \"press_keys\", \"keys\": \"<enter|back|home|backspace|delete|clear|recents>\"}\n"
+            "- {\"action\": \"scroll_forward\"}\n"
+            "- {\"action\": \"scroll_backward\"}\n"
+            "- {\"action\": \"swipe\", \"direction\": \"<left|right|up|down>\"}\n"
+            "- {\"action\": \"wait\", \"seconds\": <2..6>, \"remember\": \"<optional note>\"}\n"
+            "- {\"action\": \"set_volume\", \"level\": \"<max|high|medium|low|up|down|mute|0..100>\"}\n"
+            "- {\"action\": \"media_control\", \"command\": \"<play|pause|toggle>\"}\n"
+            "- {\"action\": \"press_back\"}\n"
+            "- {\"action\": \"press_home\"}\n"
+            "- {\"action\": \"finished\", \"summary\": \"<factual summary of all completed steps & captured answers>\"}\n"
+            "Critical rules:\n"
+            "1) SCROLL UNTIL FOUND: If a target contact, chat, video, button, or option is NOT visible on the current screen, DO NOT stop or hallucinate—use scroll_forward repeatedly to scan down the full list/page until found (or use Search if scanning long lists).\n"
+            "2) WAIT & REMEMBER FOR AI/WEB REPLIES: After sending a prompt (e.g. in ChatGPT/browser), call {\"action\": \"wait\", \"seconds\": 4} until the full answer appears, save it via \"remember\": \"...\", then continue to remaining sub-tasks.\n"
+            "3) COMPLETE ALL PARTS: Finish EVERY requested sub-task across apps in order before returning finished.\n"
+            "4) In Settings tap 'Search settings' before typing, or scroll down to find options; verify toggles change state.\n"
+            "5) Never re-tap the exact same element listed in STEPS SO FAR unless content changed. Output ONLY one valid JSON object."
         )
 
     client = _get_llm_http_client()
     last_err = "unknown"
-    for cand in ordered:
+    for cand in ordered[:8]:
         provider = cand.get("provider", "groq").lower()
+        api_key = cand.get("api_key", "")
         headers = {
-            "Authorization": f"Bearer {cand.get('api_key', '')}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
         if provider == "openrouter":
             headers["HTTP-Referer"] = "http://localhost:8080"
             headers["X-Title"] = "SINBHA Android Screen Agent"
         elif provider == "gemini":
-            headers["x-goog-api-key"] = cand.get("api_key", "")
+            headers["x-goog-api-key"] = api_key
 
         payload = {
             "model": cand.get("model", "openai/gpt-oss-20b"),
@@ -338,7 +383,7 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
                 {"role": "user", "content": prompt_text},
             ],
             "temperature": 0.1,
-            "max_tokens": 120,
+            "max_tokens": 260,
         }
         if cand.get("reasoning_effort"):
             payload["reasoning_effort"] = cand["reasoning_effort"]
@@ -351,6 +396,12 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
                 if content:
                     return content
                 last_err = "empty_response"
+            elif resp.status_code == 429:
+                telemetry.mark_key_lockout(api_key, 45.0, "rate_limit")
+                last_err = "HTTP 429"
+            elif resp.status_code == 404:
+                telemetry.mark_lockout(f"{provider}:{cand.get('model', '')}", 3600.0, "model_not_found")
+                last_err = "HTTP 404"
             else:
                 last_err = f"HTTP {resp.status_code}"
         except Exception as e:

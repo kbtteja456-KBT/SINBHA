@@ -88,7 +88,9 @@ class SinbhaCompanionService : Service() {
             "android_screen_task",
             "accessibility_action",
             "get_notifications",
-            "get_inbox"
+            "get_inbox",
+            "volume_control",
+            "close_app"
         )
 
         // Step C2.9 Item 1: Command trace buffer (max 50 items)
@@ -945,6 +947,9 @@ class SinbhaCompanionService : Service() {
                         val replaceAll = payload.optBoolean("replace_all", false)
                         val submitEnter = payload.optBoolean("submit_enter", payload.optBoolean("press_enter", false))
                         val mediaCmd = payload.optString("command", target.ifEmpty { "toggle" })
+                        val direction = payload.optString("direction", target.ifEmpty { "up" })
+                        val volLevel = payload.optString("level", payload.optString("volume", target.ifEmpty { "high" }))
+                        val keysStr = payload.optString("keys", target.ifEmpty { "enter" })
 
                         val outcome: JSONObject = when (act.lowercase()) {
                             "dump_screen", "dump_tree" -> s.dumpScreenTree()
@@ -952,10 +957,21 @@ class SinbhaCompanionService : Service() {
                             "tap_coordinates" -> s.tapCoordinates(x, y)
                             "type_text" -> s.typeText(text, target.ifEmpty { null }, replaceAll = replaceAll, submitEnter = submitEnter)
                             "select_all_type" -> s.typeText(text, target.ifEmpty { null }, replaceAll = true, submitEnter = submitEnter)
+                            "clear_text", "remove_text", "erase" -> s.clearText(target.ifEmpty { null })
+                            "press_keys" -> s.pressKeyAction(keysStr)
                             "scroll_forward" -> s.scroll(forward = true)
                             "scroll_backward" -> s.scroll(forward = false)
+                            "scroll_left" -> s.swipe("left")
+                            "scroll_right" -> s.swipe("right")
+                            "swipe" -> s.swipe(direction)
                             "press_back" -> s.pressBack()
                             "press_home" -> s.pressHome()
+                            "close_app" -> s.closeApp(pkg.ifEmpty { target.ifEmpty { null } })
+                            "set_volume", "volume_control" -> s.setVolume(volLevel)
+                            "volume_up" -> s.setVolume("up")
+                            "volume_down" -> s.setVolume("down")
+                            "volume_max" -> s.setVolume("max")
+                            "volume_mute" -> s.setVolume("mute")
                             "open_app" -> s.openAppByPackage(pkg.ifEmpty { target })
                             "open_url" -> {
                                 val uStr = payload.optString("url", target)

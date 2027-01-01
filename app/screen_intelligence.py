@@ -209,6 +209,31 @@ async def _dispatch_device_ui_action(
     if isinstance(res_obj, dict) and res_obj:
         if comp.get("status") == "failed" and res_obj.get("success") is not True:
             res_obj = {**res_obj, "success": False, "error": res_obj.get("error") or comp.get("error") or "ACTION_FAILED"}
+        # Fallback: if accessibility_action -> open_app failed on Android (not never-touch), route via launcher open_app
+        if (
+            not res_obj.get("success")
+            and payload.get("action") == "open_app"
+            and dev_info.get("is_phone")
+            and res_obj.get("error") != "NEVER_TOUCH_APP"
+        ):
+            app_name = str(payload.get("package") or payload.get("target") or payload.get("app") or "").strip()
+            if app_name:
+                fb_id = f"cmd_si_fb_{int(time.time() * 1000)}_{abs(hash(app_name)) % 10000}"
+                fb_relay = await relay_manager.relay_command(
+                    user_id,
+                    {
+                        "id": fb_id,
+                        "sender_device": "server",
+                        "target_device": dev_info["device_id"],
+                        "type": "open_app",
+                        "payload": {"app": app_name},
+                    },
+                )
+                if not (isinstance(fb_relay, dict) and not fb_relay.get("success")):
+                    fb_comp = await relay_manager.wait_for_command_completion(user_id, fb_id, timeout=8.0)
+                    if isinstance(fb_comp, dict) and fb_comp.get("status") in ("succeeded", "executed", "sent_not_verified"):
+                        fb_res = fb_comp.get("result") if isinstance(fb_comp.get("result"), dict) else {}
+                        return {**fb_res, "success": True, "app": app_name}
         return res_obj
     return {
         "success": comp.get("status") in ("succeeded", "executed"),
@@ -1675,14 +1700,22 @@ async def run_general_screen_task(
 
     goal_low = f" {(goal or '').lower()} "
     is_form_or_job = any(w in goal_low for w in (" form", "fill ", "apply", "job", "internship", "application"))
-    effective_max_steps = max(max_steps, 18) if is_form_or_job else max_steps
+    is_multi_step = (
+        any(sep in goal_low for sep in (" and ", " then ", ","))
+        or len(goal_low) > 95
+    )
+    effective_max_steps = max(max_steps, 28) if is_multi_step else (max(max_steps, 22) if is_form_or_job else max(max_steps, 14))
     profile_text = _build_safe_form_profile(user_id, db_module=db_module, extra_profile=user_profile_context) if is_form_or_job else ""
     explicit_submit_goal = already_confirmed or any(
         w in goal_low for w in (" submit ", " apply ", " apply for ", " fill and submit ", " register ")
     )
+    direct_msg_or_edit_goal = explicit_submit_goal or any(
+        w in goal_low for w in (" send ", " message ", " whatsapp ", " chat ", " post ", " delete ", " remove ", " erase ", " share ")
+    )
 
     task_tok = begin_active_screen_task(user_id)
     step_history: List[dict] = []
+    captured_findings: List[str] = []
     timings = {"observe_ms": 0, "plan_ms": 0, "act_ms": 0, "verify_ms": 0}
     creds = get_llm_credentials("auto")
     platform_mode = "android" if dev_res["is_phone"] else "windows"
@@ -1772,6 +1805,7 @@ async def run_general_screen_task(
                         else ""
                     )
                     + prev_ctx
+                    + (f"CAPTURED FINDINGS SO FAR:\n" + "\n".join(f"- {cf}" for cf in captured_findings[-6:]) + "\n" if captured_findings else "")
                     + (f"STEPS SO FAR (replan if UI changed unexpectedly): {hist_str}\n" if hist_str else "")
                     + (f"VISION SUMMARY:\n{snap['vision_summary']}\n\n" if snap.get("vision_summary") else "")
                     + (f"INTERACTIVE ELEMENTS:\n{struct['interactive_elements']}\n\n" if struct["interactive_elements"] else "")
@@ -1782,7 +1816,10 @@ async def run_general_screen_task(
 
             chosen = parse_action_from_llm(model_reply)
             act_type = (chosen.get("action") or "finished").lower()
-            chosen_target_val = str(chosen.get("target") or chosen.get("text") or chosen.get("package") or "").strip()
+            remember_note = str(chosen.get("remember") or "").strip()
+            if remember_note and remember_note not in captured_findings:
+                captured_findings.append(remember_note[:300])
+            chosen_target_val = str(chosen.get("target") or chosen.get("text") or chosen.get("package") or chosen.get("url") or "").strip()
 
             # Duplicate-click loop prevention: never click the exact same element repeatedly if page didn't need it
             if (
@@ -1794,7 +1831,7 @@ async def run_general_screen_task(
             ):
                 act_type = "finished"
                 chosen["summary"] = (
-                    f"Opened '{chosen_target_val}' on {dev_res['device_name']} (currently showing '{struct['app_or_window']}')."
+                    f"Completed '{chosen_target_val}' on {dev_res['device_name']} (currently showing '{struct['app_or_window']}')."
                 )
 
             if act_type == "_error":
@@ -1802,6 +1839,10 @@ async def run_general_screen_task(
 
             if act_type == "finished":
                 summary = chosen.get("summary") or f"Completed '{goal}' on {dev_res['device_name']} ({struct['app_or_window']})."
+                if captured_findings:
+                    missing_notes = [cf for cf in captured_findings if cf.lower() not in summary.lower()]
+                    if missing_notes:
+                        summary = f"{summary}\nObserved answer/notes: " + " | ".join(missing_notes)
                 update_screen_session(user_id, dev_res["device_kind"], struct["app_or_window"], goal, f"finished: {summary}")
                 if is_form_or_job:
                     _record_job_application_update(user_id, goal, summary, "completed", db_module=db_module)
@@ -1812,11 +1853,35 @@ async def run_general_screen_task(
                     "target_device": dev_res["device_name"],
                     "device_kind": dev_res["device_kind"],
                     "step_log": step_history,
+                    "captured_findings": captured_findings,
                     "latency": timings,
                     "message": summary,
                 }
 
-            # Gate genuinely irreversible side-effect verbs (allow explicit user-requested submit/apply forms, NEVER buy/pay/delete/remove/transfer)
+            # Handle Wait step cleanly (e.g. waiting for ChatGPT/Gemini streaming answer or slow page load)
+            if act_type == "wait":
+                try:
+                    wait_secs = float(chosen.get("seconds") or 3.5)
+                except Exception:
+                    wait_secs = 3.5
+                wait_secs = min(8.0, max(0.8, wait_secs))
+                await asyncio.sleep(wait_secs)
+                invalidate_screen_cache(user_id, dev_res["device_kind"])
+                after_snap = await observe_live_screen(
+                    user_id, dev_res, relay_manager, allow_cache=False, vision_question=None, include_ephemeral_b64=False
+                )
+                latest_verified_snap = after_snap if after_snap.get("success") else None
+                step_history.append({
+                    "step": step,
+                    "action": "wait",
+                    "target": f"{wait_secs:.1f}s",
+                    "verified_changed": True,
+                    "verified_msg": f"waited {wait_secs:.1f}s and refreshed screen",
+                })
+                continue
+
+            # Gate genuinely irreversible side-effect verbs (keep buy/pay/purchase/checkout/transfer strictly gated;
+            # allow user-directly-commanded send/post/submit/delete/remove/share inside interactive UI tasks)
             target_tokens = set(
                 f"{chosen.get('target', '')} {chosen.get('text', '')}"
                 .lower()
@@ -1826,10 +1891,9 @@ async def run_general_screen_task(
                 .split()
             )
             active_gated = set(GATED_ACTION_VERBS)
-            if explicit_submit_goal:
-                active_gated.discard("submit")
-                active_gated.discard("send")
-                active_gated.discard("post")
+            if direct_msg_or_edit_goal:
+                for g_word in ("send", "post", "submit", "delete", "remove", "erase", "share"):
+                    active_gated.discard(g_word)
             if not already_confirmed and any(v in target_tokens for v in active_gated):
                 return {
                     "success": False,
@@ -1842,27 +1906,60 @@ async def run_general_screen_task(
                     "message": f"Confirmation required on {dev_res['device_name']} before '{act_type}': {chosen.get('target') or chosen.get('text')}",
                 }
 
-            if act_type == "type_text":
+            if act_type in ("type_text", "select_all_type"):
                 safe, reason = validate_safe_typing(chosen.get("text", ""))
                 if not safe:
                     return {"success": False, "status": "secret_typing_refused", "error": "SECRET_TYPING_REFUSED", "message": reason}
 
-            # Normalize Windows/Android action names
+            # Normalize Windows/Android action names cleanly
             if dev_res["is_phone"]:
                 if act_type == "click_element":
                     chosen["action"] = "tap_element"
                 elif act_type == "click_point":
                     chosen["action"] = "tap_coordinates"
                 elif act_type == "scroll":
-                    chosen["action"] = "scroll_backward" if str(chosen.get("direction", "")).lower() in ("up", "backward") else "scroll_forward"
+                    sdir = str(chosen.get("direction", "")).lower()
+                    if sdir in ("up", "backward"):
+                        chosen["action"] = "scroll_backward"
+                    elif sdir == "left":
+                        chosen["action"] = "scroll_left"
+                    elif sdir == "right":
+                        chosen["action"] = "scroll_right"
+                    else:
+                        chosen["action"] = "scroll_forward"
+            else:
+                if act_type == "tap_element":
+                    chosen["action"] = "click_element"
+                elif act_type == "tap_coordinates":
+                    chosen["action"] = "click_point"
+                elif act_type == "scroll_forward":
+                    chosen["action"] = "scroll"
+                    chosen["direction"] = "down"
+                elif act_type == "scroll_backward":
+                    chosen["action"] = "scroll"
+                    chosen["direction"] = "up"
+                elif act_type == "press_home":
+                    chosen["action"] = "press_keys"
+                    chosen["keys"] = "win"
 
             # 3. ACT
             t_act = time.time()
             invalidate_screen_cache(user_id, dev_res["device_kind"])
-            exec_res = await _dispatch_device_ui_action(user_id, dev_res, relay_manager, chosen, timeout=9.0)
+            act_timeout = 12.0 if act_type in ("open_app", "open_url", "set_volume") else 9.0
+            exec_res = await _dispatch_device_ui_action(user_id, dev_res, relay_manager, chosen, timeout=act_timeout)
             timings["act_ms"] += int((time.time() - t_act) * 1000)
 
             if not exec_res.get("success"):
+                err_code = str(exec_res.get("error") or "")
+                if err_code in ("PASSWORD_FIELD_REFUSED", "SECRET_FIELD_REFUSED", "SECRET_TYPING_REFUSED"):
+                    return {
+                        "success": False,
+                        "status": "password_prompt_user_action_required",
+                        "error": err_code,
+                        "target_device": dev_res["device_name"],
+                        "step_log": step_history,
+                        "message": f"'{struct['app_or_window']}' on {dev_res['device_name']} is showing a protected PIN/password field. For security, please enter the PIN/password on your device and send 'continue'.",
+                    }
                 return {
                     "success": False,
                     "status": "action_failed",
@@ -2103,7 +2200,7 @@ async def try_fast_local_command(
             "spotify", "calculator", "calc", "camera", "gmail", "maps", "clock",
             "contacts", "messages", "gallery", "photos", "files", "file explorer", "file manager",
             "notepad", "explorer", "vscode", "vs code", "edge", "microsoft edge", "firefox",
-            "word", "excel", "paint", "task manager", "play store",
+            "word", "excel", "paint", "task manager", "play store", "chatgpt", "gemini", "claude",
         }
         is_explicit_known = open_target in settings_pages or open_target in common_apps
         if open_target and 1 <= len(words) <= 2 and not has_url_chars and (is_explicit_known or not any(w in disallowed_words for w in words)):
@@ -2221,6 +2318,52 @@ async def try_fast_local_command(
         action_payload = {"action": "media_control", "command": "play"}
         action_label = "Resumed playback"
         verify_tree_delta = False
+    elif stripped in ("close app", "close the app", "close current app", "close window", "close this app"):
+        action_payload = {"action": "close_app"}
+        action_label = "Closed active app"
+        verify_tree_delta = True
+    elif stripped in ("swipe left", "swipe to left"):
+        action_payload = {"action": "swipe", "direction": "left"}
+        action_label = "Swiped left"
+    elif stripped in ("swipe right", "swipe to right"):
+        action_payload = {"action": "swipe", "direction": "right"}
+        action_label = "Swiped right"
+    elif stripped in ("swipe up",):
+        action_payload = {"action": "swipe", "direction": "up"}
+        action_label = "Swiped up"
+    elif stripped in ("swipe down",):
+        action_payload = {"action": "swipe", "direction": "down"}
+        action_label = "Swiped down"
+    elif stripped in ("clear text", "erase text", "remove text"):
+        action_payload = {"action": "clear_text"}
+        action_label = "Cleared text"
+        verify_tree_delta = False
+    elif stripped in ("max volume", "volume max", "full volume", "set volume max", "set volume to max"):
+        action_payload = {"action": "set_volume", "level": "max"}
+        action_label = "Set volume to max"
+        verify_tree_delta = False
+    elif stripped in ("high volume", "volume high", "set volume high", "set volume to high", "loud volume"):
+        action_payload = {"action": "set_volume", "level": "high"}
+        action_label = "Set volume to high"
+        verify_tree_delta = False
+    elif stripped in ("volume up", "increase volume", "turn up volume", "louder"):
+        action_payload = {"action": "set_volume", "level": "up"}
+        action_label = "Turned volume up"
+        verify_tree_delta = False
+    elif stripped in ("volume down", "decrease volume", "turn down volume", "lower volume"):
+        action_payload = {"action": "set_volume", "level": "down"}
+        action_label = "Turned volume down"
+        verify_tree_delta = False
+    elif stripped in ("mute", "mute volume", "volume mute"):
+        action_payload = {"action": "set_volume", "level": "mute"}
+        action_label = "Muted volume"
+        verify_tree_delta = False
+    elif stripped.startswith("close ") and 1 <= len(stripped[6:].strip().split()) <= 2:
+        close_t = stripped[6:].strip()
+        if close_t not in ("tab", "this", "it", "chat", "menu"):
+            action_payload = {"action": "close_app", "target": close_t}
+            action_label = f"Closed {close_t}"
+            verify_tree_delta = False
 
     if not action_payload:
         return None

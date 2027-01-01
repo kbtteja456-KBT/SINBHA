@@ -38,8 +38,8 @@ from app.llm_provider_config import (
 )
 
 # Constants
-MAX_AGENT_STEPS = 5           # Max LLM round-trips per user message
-AGENT_TIMEOUT_SECONDS = 45    # Total wall-clock timeout for the entire agent loop
+MAX_AGENT_STEPS = 8           # Max LLM round-trips per user message
+AGENT_TIMEOUT_SECONDS = 110   # Total wall-clock timeout for complex multi-step UI tasks
 LLM_CALL_TIMEOUT = 12.0       # Fast per-LLM-call timeout so failover swaps without hanging
 
 _HTTP_CLIENTS_BY_LOOP: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
@@ -200,7 +200,7 @@ def _build_agent_system_prompt(
         "- OPENING APPS: When asked only to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device). If user asks to open a browser/Chrome and search for something (e.g. 'Open Chrome on my laptop and search for python tutorial'), open a Google search URL via open_url(url='https://www.google.com/search?q=...', target_device=...) (or open_app then screen_interact) so both steps actually complete.\n"
         "- REAL-TIME SCREEN UNDERSTANDING: When asked ANYTHING about what is currently visible on the user's phone or laptop screen ('Can you see my screen?', 'What are you seeing?', 'What is in Notepad / Chrome / Colab / VS Code?', 'Read that file/page/code', 'Tell me which command/dataset I used', 'Explain this error/problem', 'Why can't you see?'), ALWAYS call inspect_screen(question, target_device, mode, language_style) right away. NEVER say you lack a tool to inspect editors/browsers or ask the user to copy-paste when inspect_screen can capture UI + live screen vision. If inspect_screen reports a blocked .env/password/banking window, explain clearly that sensitive files are blocked for security.\n"
         "- CODING ASSISTANT: When asked to implement, fix, debug-edit, run tests, or solve a coding problem on screen, call coding_assistant(goal, mode, language, wants_submit, target_device). Only set wants_submit=true if user explicitly asks to submit (and when they say solve & submit, submit directly and verify result).\n"
-        "- INTERACTIVE SCREEN ACTIONS & FORMS/JOBS: When asked to act on screen (click/tap any button or calculator key, type, write, scroll, press keys, fill forms, search inside websites/apps, apply for jobs/internships, navigate, play video), ALWAYS call screen_interact(goal, target_device) (never legacy android_screen_task or screen_task). Never ask confirmation for normal clicking, tapping, scrolling, or typing.\n"
+        "- INTERACTIVE SCREEN ACTIONS, MULTI-STEP TASKS & FORMS/JOBS: When asked to act across apps/websites or click, tap, type, write, remove/clear text, scroll to find an item/contact below the fold, swipe, open/close apps, adjust volume (max/high/up/down/mute), wait for AI replies (e.g. ChatGPT), fill forms, search, apply for jobs/internships, or execute a multi-part workflow (even including sending WhatsApp/chat messages when the user directly asked in chat), ALWAYS call screen_interact(goal=<complete multi-step goal>, target_device) (never legacy android_screen_task or screen_task). Never ask confirmation for normal clicking, tapping, scrolling, swiping, volume, typing, or direct user-commanded sends.\n"
         "- DIRECT PHONE CALLS: When asked to call/dial/phone a contact (e.g. 'Call Pranith'), ALWAYS call call_phone(contact) directly without asking confirmation.\n"
         "- DAILY RECURRING BRIEFINGS & DAILY REMINDERS: When asked for daily news, cricket updates, daily job updates, OR a daily repeating reminder every day (e.g. 'daily cricket news at 7pm' or 'remind me daily at 5pm to post reel'), call create_recurring_briefing(topic, time, kind='news'|'jobs'|'reminder', search_query).\n"
         + (f"- CURRENT SOURCE DEVICE: User is texting from '{source_device}'. 'my screen' / unspecified screen requests refer to '{source_device}' unless user explicitly names 'laptop' or 'phone'.\n" if source_device else "")

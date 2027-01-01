@@ -669,6 +669,52 @@ class SinbhaAccessibilityService : AccessibilityService() {
         return when (clean) {
             "back", "escape" -> pressBack()
             "home" -> pressHome()
+            "recents", "recent_apps" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
+                JSONObject().apply {
+                    put("success", ok)
+                    put("action", "press_keys")
+                    put("keys", clean)
+                    put("message", if (ok) "Opened Recent Apps" else "Could not open Recent Apps")
+                }
+            }
+            "notifications" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                JSONObject().apply {
+                    put("success", ok)
+                    put("action", "press_keys")
+                    put("keys", clean)
+                    put("message", if (ok) "Opened Notifications" else "Could not open Notifications")
+                }
+            }
+            "clear", "clear_text", "erase" -> clearText(null)
+            "backspace", "delete", "del" -> {
+                var ok = false
+                val rootNode = rootInActiveWindow
+                if (rootNode != null) {
+                    val editNode = findFocusedOrFirstEditable(rootNode) ?: findBestEditableNode(rootNode, "")
+                    if (editNode != null && !editNode.isPassword) {
+                        val cur = editNode.text?.toString() ?: ""
+                        if (cur.isNotEmpty()) {
+                            val trimmed = cur.substring(0, cur.length - 1)
+                            val args = Bundle().apply {
+                                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, trimmed)
+                            }
+                            ok = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                        } else {
+                            ok = true
+                        }
+                        editNode.recycle()
+                    }
+                    rootNode.recycle()
+                }
+                JSONObject().apply {
+                    put("success", ok)
+                    put("action", "press_keys")
+                    put("keys", clean)
+                    put("message", if (ok) "Deleted character in active field" else "No editable field found for backspace")
+                }
+            }
             "enter" -> {
                 var ok = false
                 val rootNode = rootInActiveWindow
@@ -692,8 +738,55 @@ class SinbhaAccessibilityService : AccessibilityService() {
                 put("action", "press_keys")
                 put("keys", clean)
                 put("error", "UNSUPPORTED_ANDROID_KEY")
-                put("message", "Key '$clean' is not supported directly on Android; use enter, back, or home.")
+                put("message", "Key '$clean' is not supported directly on Android; use enter, back, home, backspace, delete, clear, or recents.")
             }
+        }
+    }
+
+    fun clearText(targetField: String? = null): JSONObject {
+        if (isCurrentAppNeverTouch()) {
+            return JSONObject().apply {
+                put("success", false)
+                put("error", "NEVER_TOUCH_APP")
+                put("message", "Clear text refused: active app is protected.")
+            }
+        }
+        val rootNode = rootInActiveWindow ?: return JSONObject().apply {
+            put("success", false)
+            put("error", "NO_ROOT_NODE")
+        }
+        val hint = targetField?.trim()?.lowercase() ?: ""
+        val editNode = findBestEditableNode(rootNode, hint) ?: findFocusedOrFirstEditable(rootNode) ?: findLargestInputLikeNode(rootNode)
+        if (editNode == null) {
+            rootNode.recycle()
+            return JSONObject().apply {
+                put("success", false)
+                put("error", "NO_EDITABLE_FIELD")
+                put("message", "No editable input field found to clear.")
+            }
+        }
+        if (editNode.isPassword) {
+            editNode.recycle()
+            rootNode.recycle()
+            return JSONObject().apply {
+                put("success", false)
+                put("error", "PASSWORD_FIELD_REFUSED")
+                put("message", "Automated modification of password fields is strictly forbidden.")
+            }
+        }
+        if (!editNode.isFocused) {
+            performClickWithFallback(editNode)
+        }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        }
+        val ok = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        editNode.recycle()
+        rootNode.recycle()
+        return JSONObject().apply {
+            put("success", ok)
+            put("action", "clear_text")
+            put("message", if (ok) "Cleared text field" else "Failed to clear text field")
         }
     }
 
@@ -844,6 +937,122 @@ class SinbhaAccessibilityService : AccessibilityService() {
             put("success", ok)
             put("action", "press_home")
             put("message", if (ok) "Pressed Home" else "Global home action failed")
+        }
+    }
+
+    fun closeApp(target: String? = null): JSONObject {
+        val beforePkg = getCurrentPackageName()
+        val ok = performGlobalAction(GLOBAL_ACTION_HOME)
+        return JSONObject().apply {
+            put("success", ok)
+            put("action", "close_app")
+            put("previous_package", beforePkg)
+            put("target", target ?: beforePkg)
+            put("message", if (ok) "Closed active view and returned to Home screen (left $beforePkg)." else "Could not close active app view.")
+        }
+    }
+
+    fun swipe(direction: String): JSONObject {
+        if (isCurrentAppNeverTouch()) {
+            return JSONObject().apply {
+                put("success", false)
+                put("error", "NEVER_TOUCH_APP")
+                put("message", "Swipe refused: active app is in never-touch list.")
+            }
+        }
+        val dir = direction.trim().lowercase()
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val (sx, sy, ex, ey) = when (dir) {
+            "left" -> listOf(w * 0.82f, h * 0.50f, w * 0.18f, h * 0.50f)
+            "right" -> listOf(w * 0.18f, h * 0.50f, w * 0.82f, h * 0.50f)
+            "down", "backward" -> listOf(w * 0.50f, h * 0.28f, w * 0.50f, h * 0.78f)
+            else -> listOf(w * 0.50f, h * 0.78f, w * 0.50f, h * 0.28f)
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return scroll(forward = (dir != "down" && dir != "backward" && dir != "right"))
+        }
+        showControlIndicator("Swiping $dir...")
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex, ey)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val ok = dispatchGesture(gesture, null, null)
+        return JSONObject().apply {
+            put("success", ok)
+            put("action", "swipe")
+            put("direction", dir)
+            put("message", if (ok) "Swiped $dir" else "Swipe gesture $dir cancelled")
+        }
+    }
+
+    fun setVolume(level: String): JSONObject {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            if (am == null) {
+                return JSONObject().apply {
+                    put("success", false)
+                    put("error", "AUDIO_MANAGER_UNAVAILABLE")
+                    put("message", "Could not access AudioManager.")
+                }
+            }
+            val maxVol = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            val clean = level.trim().lowercase()
+            val numPct = clean.toIntOrNull()
+            when {
+                numPct != null -> {
+                    val clamped = numPct.coerceIn(0, 100)
+                    val targetIdx = Math.round(maxVol * (clamped / 100.0f)).coerceIn(0, maxVol)
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetIdx, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+                clean in listOf("max", "full", "100") -> {
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, maxVol, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+                clean in listOf("high", "loud") -> {
+                    val highIdx = Math.max(1, Math.round(maxVol * 0.85f))
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, highIdx, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+                clean in listOf("medium", "mid", "normal") -> {
+                    val midIdx = Math.max(1, Math.round(maxVol * 0.55f))
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, midIdx, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+                clean == "low" -> {
+                    val lowIdx = Math.max(1, Math.round(maxVol * 0.25f))
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, lowIdx, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+                clean in listOf("up", "louder", "increase") -> {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI)
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, 0)
+                }
+                clean in listOf("down", "quieter", "decrease", "lower") -> {
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI)
+                    am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, 0)
+                }
+                clean == "mute" -> {
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+                else -> {
+                    val highIdx = Math.max(1, Math.round(maxVol * 0.85f))
+                    am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, highIdx, android.media.AudioManager.FLAG_SHOW_UI)
+                }
+            }
+            val curVol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            val pct = if (maxVol > 0) Math.round((curVol.toFloat() / maxVol.toFloat()) * 100f) else 0
+            JSONObject().apply {
+                put("success", true)
+                put("action", "set_volume")
+                put("volume_level", clean)
+                put("volume_percent", pct)
+                put("message", "Media volume set to $pct% on Android.")
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("success", false)
+                put("error", e.message ?: "SET_VOLUME_FAILED")
+            }
         }
     }
 

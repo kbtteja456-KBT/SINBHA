@@ -1345,4 +1345,75 @@ class TestScreenIntelligenceAndCodingAssistant:
         # 7. Desktop WinFast AttachThreadInput + BringWindowToTop contract
         sec = Path("electron/command_security.js").read_text(encoding="utf-8")
         assert "AttachThreadInput" in sec and "BringWindowToTop" in sec
+        assert "safeSetDesktopVolume" in sec and "safeSwipeDesktop" in sec and "safeCloseDesktopApp" in sec
+
+    @pytest.mark.asyncio
+    async def test_v1458_multistep_wait_remember_volume_swipe_close_and_gated_rules(self):
+        uid, _ = _setup_verified_user_and_devices()
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock(), (uid, "win_laptop_1"): MagicMock()}
+        mock_relay.get_device_supported_tools.return_value = [
+            "open_app", "open_url", "accessibility_action", "desktop_screen_action", "volume_control", "close_app"
+        ]
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={
+                "status": "succeeded",
+                "result": {
+                    "success": True,
+                    "package": "com.whatsapp",
+                    "nodes": [{"text": "Send", "is_clickable": True, "bounds": {"center_x": 100, "center_y": 200}}],
+                    "visible_text": "Chat with Pranith\nSend",
+                },
+            }
+        )
+
+        # 1. Fast local commands for volume, swipe, close, clear
+        for cmd, expected_act in [
+            ("max volume on my phone", "fast_local_relay"),
+            ("swipe left on my phone", "fast_local_relay"),
+            ("clear text on my laptop", "fast_local_relay"),
+            ("close notepad on my laptop", "fast_local_relay"),
+        ]:
+            fr = await try_fast_local_command(uid, cmd, mock_relay, db_module=db)
+            assert fr is not None and fr["action_receipt"]["route"] == expected_act
+
+        # 2. Multi-step goal: wait + remember + tap Send (un-gated when user explicitly commanded send) + set_volume + swipe + finished
+        actions_seq = iter([
+            json.dumps({"action": "wait", "seconds": 1.0, "remember": "OpenAI founded by Sam Altman"}),
+            json.dumps({"action": "tap_element", "target": "Send"}),
+            json.dumps({"action": "set_volume", "level": "max"}),
+            json.dumps({"action": "finished", "summary": "Sent message and checked ChatGPT reply"}),
+        ])
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(side_effect=lambda *a, **k: next(actions_seq))):
+            res = await run_general_screen_task(
+                user_id=uid,
+                goal="Open ChatGPT, wait for reply, then open WhatsApp and send hello to Pranith, and play YouTube at max volume on my phone",
+                target_device="phone",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+        assert res["success"] is True
+        assert "OpenAI founded by Sam Altman" in res["message"]
+        assert len(res["step_log"]) == 3
+
+        # 3. Financial gate (Buy/Pay) remains STRICTLY gated even when un-gating user-commanded send
+        pay_seq = iter([json.dumps({"action": "tap_element", "target": "Buy Now"})])
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(side_effect=lambda *a, **k: next(pay_seq))):
+            pay_res = await run_general_screen_task(
+                user_id=uid,
+                goal="Open shopping app and click Buy Now on my phone",
+                target_device="phone",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+        assert pay_res["success"] is False and pay_res["status"] == "action_gated"
+
+        # 4. Android native new capability contracts
+        acc_kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaAccessibilityService.kt").read_text(encoding="utf-8")
+        comp_kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
+        assert "fun swipe(" in acc_kt and "fun setVolume(" in acc_kt and "fun closeApp(" in acc_kt and "fun clearText(" in acc_kt
+        assert "\"volume_control\"" in comp_kt and "\"close_app\"" in comp_kt and "\"swipe\"" in comp_kt
+
 
