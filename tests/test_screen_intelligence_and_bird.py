@@ -1480,7 +1480,22 @@ class TestScreenIntelligenceAndCodingAssistant:
         all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
         sel_tools = _select_relevant_tools(all_names, default_registry, "Open whatsapp on my phone, scroll down and read chats", [], [])
         sel_names = {t["function"]["name"] for t in sel_tools}
-        assert "screen_interact" in sel_names and "inspect_screen" not in sel_names
+        assert "screen_interact" in sel_names and "inspect_screen" in sel_names
+
+        from app.agent_tools import handle_inspect_screen
+        delegated_goals = []
+
+        async def _capture_delegated(*a, **kw):
+            delegated_goals.append(kw.get("goal") or "")
+            return {"success": True, "status": "succeeded", "message": "Delegated cleanly"}
+
+        with patch("app.screen_intelligence.run_general_screen_task", new=AsyncMock(side_effect=_capture_delegated)):
+            hi2 = await handle_inspect_screen(
+                uid,
+                {"question": "read chats", "target_device": "phone"},
+                {"db": db, "relay_manager": mock_relay, "user_message": "Open whatsapp on my phone, scroll down and read chats"},
+            )
+        assert hi2["success"] is True and delegated_goals[0].startswith("Open whatsapp")
 
         # 8. Internal screen_interact server bucket does not exhaust interactive AI/P2P rate limit bucket
         from app.device_relay import CommandRelayManager

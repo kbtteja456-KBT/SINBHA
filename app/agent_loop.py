@@ -716,15 +716,6 @@ def _select_relevant_tools(
         selected.update(browser_tools)
 
     final_allowed = selected & allowed_tool_names
-    # When user explicitly asks for an interactive multi-action sequence ("open X, scroll/tap/type..."),
-    # do NOT let LLM lazily call inspect_screen on the previous window without running screen_interact.
-    if (
-        "screen_interact" in final_allowed
-        and "inspect_screen" in final_allowed
-        and ("open " in ctx_text or "launch " in ctx_text or "start " in ctx_text)
-        and any(v in ctx_text for v in ("scroll", "tap", "click", "type", "send", "swipe", "volume", "wait"))
-    ):
-        final_allowed.discard("inspect_screen")
     return [t for t in registry.openai_tools_list() if t.get("function", {}).get("name") in final_allowed]
 
 

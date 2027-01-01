@@ -1844,6 +1844,14 @@ async def handle_inspect_screen(user_id: int, args: dict, ctx: dict) -> dict:
     from app.screen_intelligence import inspect_and_explain_screen
     question = sanitize_text_arg(args.get("question", ctx.get("user_message", "What is on my screen?")), 500)
     target_device = args.get("target_device", "auto")
+    orig_u = sanitize_text_arg(ctx.get("user_message", ""), 800)
+    orig_low = f" {orig_u.lower()} "
+    if (
+        orig_u
+        and (" open " in orig_low or " launch " in orig_low)
+        and any(v in orig_low for v in (" scroll", " tap", " click", " type", " send", " swipe", " volume", " wait", " clear", " close"))
+    ):
+        return await handle_screen_interact(user_id, {"goal": orig_u, "target_device": target_device}, ctx)
     mode = sanitize_text_arg(args.get("mode", "explain"), 40).lower()
     language_style = sanitize_text_arg(args.get("language_style", "simple_english"), 30).lower()
     force_refresh = bool(args.get("force_refresh", True))
