@@ -377,9 +377,12 @@ def build_ordered_provider_chain(
 
     # 3. Google AI Studio Pool (round-robin healthy Gemini keys)
     if gemini_keys and "gemini" not in disabled_set and not telemetry.is_locked_out("gemini"):
-        gemini_model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
-        if gemini_model == "gemini-3.8-flash":
-            gemini_model = "gemini-2.5-flash"
+        gemini_model = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+        if gemini_model == "gemini-3.8-flash" or telemetry.is_locked_out(f"gemini:{gemini_model}"):
+            for alt_gem in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"):
+                if not telemetry.is_locked_out(f"gemini:{alt_gem}"):
+                    gemini_model = alt_gem
+                    break
         for gem_key in _rotate_healthy_keys("gemini", gemini_keys):
             chain.append({
                 "provider": "gemini",

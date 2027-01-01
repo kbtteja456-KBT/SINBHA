@@ -199,7 +199,7 @@ def _build_agent_system_prompt(
         "- OPENING APPS: When asked only to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device). If user asks to open a browser/Chrome and search for something (e.g. 'Open Chrome on my laptop and search for python tutorial'), open a Google search URL via open_url(url='https://www.google.com/search?q=...', target_device=...) (or open_app then screen_interact) so both steps actually complete.\n"
         "- REAL-TIME SCREEN UNDERSTANDING: When asked ANYTHING about what is currently visible on the user's phone or laptop screen ('Can you see my screen?', 'What are you seeing?', 'What is in Notepad / Chrome / Colab / VS Code?', 'Read that file/page/code', 'Tell me which command/dataset I used', 'Explain this error/problem', 'Why can't you see?'), ALWAYS call inspect_screen(question, target_device, mode, language_style) right away. NEVER say you lack a tool to inspect editors/browsers or ask the user to copy-paste when inspect_screen can capture UI + live screen vision. If inspect_screen reports a blocked .env/password/banking window, explain clearly that sensitive files are blocked for security.\n"
         "- CODING ASSISTANT: When asked to implement, fix, debug-edit, run tests, or solve a coding problem on screen, call coding_assistant(goal, mode, language, wants_submit, target_device). Only set wants_submit=true if user explicitly asks to submit (and when they say solve & submit, submit directly and verify result).\n"
-        "- INTERACTIVE SCREEN ACTIONS & FORMS/JOBS: When asked to act on screen (click, tap, type, write, scroll, press keys, fill forms, search inside websites/apps, apply for jobs/internships, navigate, play video), ALWAYS call screen_interact(goal, target_device) (or type_text/press_keys) targeting 'phone' or 'laptop'. Fill forms cleanly from user facts; stop immediately on login/CAPTCHA/OTP/payment/missing info.\n"
+        "- INTERACTIVE SCREEN ACTIONS & FORMS/JOBS: When asked to act on screen (click/tap any button or calculator key, type, write, scroll, press keys, fill forms, search inside websites/apps, apply for jobs/internships, navigate, play video), ALWAYS call screen_interact(goal, target_device) (never legacy android_screen_task or screen_task). Never ask confirmation for normal clicking, tapping, scrolling, or typing.\n"
         "- DIRECT PHONE CALLS: When asked to call/dial/phone a contact (e.g. 'Call Pranith'), ALWAYS call call_phone(contact) directly without asking confirmation.\n"
         "- DAILY RECURRING BRIEFINGS & DAILY REMINDERS: When asked for daily news, cricket updates, daily job updates, OR a daily repeating reminder every day (e.g. 'daily cricket news at 7pm' or 'remind me daily at 5pm to post reel'), call create_recurring_briefing(topic, time, kind='news'|'jobs'|'reminder', search_query).\n"
         + (f"- CURRENT SOURCE DEVICE: User is texting from '{source_device}'. 'my screen' / unspecified screen requests refer to '{source_device}' unless user explicitly names 'laptop' or 'phone'.\n" if source_device else "")
@@ -306,7 +306,7 @@ async def _call_llm_with_tools(
     elif provider == "gemini":
         headers["x-goog-api-key"] = creds.get("api_key", "")
 
-    actual_max_tokens = min(max_tokens, 280) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or (768 if tools_list else max_tokens))
+    actual_max_tokens = min(max_tokens, 640) if provider == "openrouter" else int(creds.get("_synth_max_tokens") or (768 if tools_list else max_tokens))
     payload = {
         "model": model,
         "messages": messages,
@@ -396,10 +396,10 @@ async def _call_llm_with_tools(
                     await asyncio.sleep(0.35)
                     continue
                 if fast_failover:
-                    telemetry.mark_key_lockout(creds.get("api_key", ""), 65.0, "rate_limit")
+                    telemetry.mark_key_lockout(creds.get("api_key", ""), 45.0, "rate_limit")
                 else:
-                    telemetry.mark_key_lockout(creds.get("api_key", ""), 180.0, "rate_limit")
-                    telemetry.mark_lockout(f"{provider}:{model}", 180.0, "rate_limit")
+                    telemetry.mark_key_lockout(creds.get("api_key", ""), 60.0, "rate_limit")
+                    telemetry.mark_lockout(f"{provider}:{model}", 50.0, "rate_limit")
                 return {"success": False, "error": "rate_limit", "status": 429, "provider": provider, "model": model, "daily_limit": False}
 
             elif response.status_code == 401:
@@ -518,17 +518,18 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
     for c in full_chain:
         _add_unique(c)
 
-    # 2. Secondary models on current provider as last-resort backup
+    # 2. Secondary models on current provider (Groq has separate TPM/TPD per model)
     if provider == "groq":
-        for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+        for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
             if sec_model != model and not telemetry.is_locked_out(f"groq:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
-                fb["reasoning_effort"] = "low"
+                fb["reasoning_effort"] = "low" if "gpt-oss" in sec_model else None
                 _add_unique(fb)
     elif provider == "gemini":
-        for sec_model in ("gemini-3-flash-preview", "gemini-2.5-flash"):
-            if sec_model != model and not telemetry.is_locked_out(f"gemini:{sec_model}"):
+        gem_env = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
+        for sec_model in (gem_env, "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"):
+            if sec_model and sec_model != model and not telemetry.is_locked_out(f"gemini:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
                 _add_unique(fb)

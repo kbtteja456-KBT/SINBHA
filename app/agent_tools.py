@@ -481,7 +481,7 @@ async def handle_fetch_page(user_id: int, args: dict, ctx: dict) -> dict:
 
 
 async def handle_list_devices(user_id: int, args: dict, ctx: dict) -> dict:
-    """Lists all user devices with online status and battery telemetry."""
+    """Lists all user devices with online status, battery, and installed app summaries."""
     db = ctx["db"]
     relay = ctx["relay_manager"]
 
@@ -493,14 +493,25 @@ async def handle_list_devices(user_id: int, args: dict, ctx: dict) -> dict:
     for d in devs:
         is_online = relay.is_device_connected(user_id, d.get("device_id"))
         tel = relay.get_device_telemetry(user_id, d.get("device_id"))
+        raw_apps = d.get("installed_apps") or []
+        app_names = []
+        seen_names = set()
+        for a in raw_apps:
+            nm = str((a.get("displayName") or a.get("name")) if isinstance(a, dict) else a).strip()
+            if nm and nm.lower() not in seen_names:
+                seen_names.add(nm.lower())
+                app_names.append(nm)
         result.append({
             "device_id": d.get("device_id"),
             "name": d.get("name"),
             "platform": d.get("platform"),
             "status": d.get("status"),
             "is_online": is_online,
-            "battery": tel.get("battery") if tel else None,
-            "is_charging": tel.get("is_charging") if tel else None,
+            "client_version": d.get("client_version"),
+            "battery": tel.get("battery") if tel else d.get("battery_level"),
+            "is_charging": tel.get("is_charging") if tel else d.get("is_charging"),
+            "installed_apps_count": len(app_names),
+            "installed_apps": app_names[:60],
         })
 
     return {"success": True, "devices": result, "count": len(result)}
@@ -1153,6 +1164,15 @@ async def handle_get_device_status(user_id: int, args: dict, ctx: dict) -> dict:
     if last_error:
         diag_parts.append(f"Last Error: {last_error}")
 
+    raw_apps = target_dev.get("installed_apps") or []
+    app_names = []
+    seen_app_low = set()
+    for a in raw_apps:
+        nm = str((a.get("displayName") or a.get("name")) if isinstance(a, dict) else a).strip()
+        if nm and nm.lower() not in seen_app_low:
+            seen_app_low.add(nm.lower())
+            app_names.append(nm)
+
     return {
         "success": True,
         "device_id": dev_id,
@@ -1167,8 +1187,10 @@ async def handle_get_device_status(user_id: int, args: dict, ctx: dict) -> dict:
         "last_http_status": last_http_status,
         "last_error": last_error,
         "permissions": permissions,
+        "installed_apps_count": len(app_names),
+        "installed_apps": app_names[:60],
         "summary": " | ".join(diag_parts),
-        "message": f"{dev_name} status: {'online' if is_online else 'offline'}, WebSocket {'connected' if ws_connected else 'disconnected'}, last heartbeat {heartbeat_age_s if heartbeat_age_s is not None else '?'}s ago.",
+        "message": f"{dev_name} status: {'online' if is_online else 'offline'}, WebSocket {'connected' if ws_connected else 'disconnected'}, last heartbeat {heartbeat_age_s if heartbeat_age_s is not None else '?'}s ago ({len(app_names)} installed apps synced).",
     }
 
 
@@ -2724,7 +2746,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="screen_interact",
-        description="Perform interactive UI steps (click button/result, search in website/app, play video, navigate) with live verification and confirmation gates for sensitive actions.",
+        description="PRIMARY interactive UI action tool for BOTH phone & laptop (tap/click buttons like calculator keys/tabs/links, search inside apps/websites, scroll, fill forms, play video, navigate) with live verification. Always prefer this over screen_task or android_screen_task.",
         parameters=_SCHEMA_SCREEN_INTERACT,
         risk_level=1,
         handler=handle_screen_interact,
@@ -2733,7 +2755,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="screen_task",
-        description="Autonomous Windows desktop vision UI agent.",
+        description="[LEGACY confirmation-gated fallback — DO NOT use for normal clicks/typing/navigation when screen_interact is available.]",
         parameters=_SCHEMA_SCREEN_TASK,
         risk_level=3,
         handler=handle_screen_task,
@@ -2742,7 +2764,7 @@ def build_default_registry() -> ToolRegistry:
 
     registry.register(Tool(
         name="android_screen_task",
-        description="Autonomous Android Accessibility UI agent (blocks banking/passwords).",
+        description="[LEGACY confirmation-gated fallback — DO NOT use for normal phone taps/clicks/typing when screen_interact is available.]",
         parameters=_SCHEMA_ANDROID_SCREEN_TASK,
         risk_level=3,
         handler=handle_android_screen_task,

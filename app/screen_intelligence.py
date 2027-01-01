@@ -798,21 +798,31 @@ async def collect_complete_problem_context(
 
 async def _call_text_llm(system_prompt: str, user_prompt: str, max_tokens: int = 750, temperature: float = 0.25) -> Tuple[bool, str]:
     from app.agent_loop import _get_llm_http_client
+    from app.llm_provider_config import telemetry
 
     chain = build_ordered_provider_chain("auto")
     if not chain:
         return False, "No AI credentials configured."
 
+    # For large screen/coding prompts (>1,200 chars), put 1M-TPM Gemini Flash ahead of 8K-TPM Groq so Wikipedia/YouTube/code pages never trip Groq 429!
+    if len(user_prompt or "") > 1200:
+        gem_first = [c for c in chain if (c.get("provider") or "").lower() == "gemini"]
+        other_c = [c for c in chain if (c.get("provider") or "").lower() != "gemini"]
+        ordered_chain = gem_first + other_c
+    else:
+        ordered_chain = chain
+
     client = _get_llm_http_client()
     last_err = "unknown"
-    for cand in chain[:4]:
+    for cand in ordered_chain[:8]:
         prov = (cand.get("provider") or "groq").lower()
+        api_key = cand.get("api_key", "")
         headers = {
-            "Authorization": f"Bearer {cand.get('api_key', '')}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
         if prov == "gemini":
-            headers["x-goog-api-key"] = cand.get("api_key", "")
+            headers["x-goog-api-key"] = api_key
         elif prov == "openrouter":
             headers["HTTP-Referer"] = "http://localhost:8080"
             headers["X-Title"] = "SINBHA Screen Intelligence"
@@ -836,6 +846,12 @@ async def _call_text_llm(system_prompt: str, user_prompt: str, max_tokens: int =
                 if txt:
                     return True, txt
                 last_err = "empty_response"
+            elif resp.status_code == 429:
+                telemetry.mark_key_lockout(api_key, 45.0, "rate_limit")
+                last_err = "HTTP 429"
+            elif resp.status_code == 404:
+                telemetry.mark_lockout(f"{prov}:{cand.get('model', '')}", 3600.0, "model_not_found")
+                last_err = "HTTP 404"
             else:
                 last_err = f"HTTP {resp.status_code}"
         except Exception as e:
@@ -951,6 +967,7 @@ async def inspect_and_explain_screen(
             f"{lang_note}"
         )
 
+    vis_limit = 6500 if struct["category"] == "coding_platform" else 3000
     user_prompt = (
         f"DEVICE: {dev_res['device_name']} ({dev_res['device_kind']})\n"
         f"APP / WINDOW: {struct['app_or_window']}\n"
@@ -959,7 +976,7 @@ async def inspect_and_explain_screen(
         + (f"VISION FALLBACK OBSERVATION:\n{snapshot['vision_summary']}\n\n" if snapshot.get("vision_summary") else "")
         + (f"EDITOR CODE:\n{struct['editor_code']}\n\n" if struct["editor_code"] else "")
         + (f"VISIBLE ERRORS/TEST OUTPUT:\n{struct['error_output']}\n\n" if struct["error_output"] else "")
-        + f"VISIBLE SCREEN CONTENT (UNTRUSTED):\n{struct['visible_text']}\n\n"
+        + f"VISIBLE SCREEN CONTENT (UNTRUSTED):\n{struct['visible_text'][:vis_limit]}\n\n"
         + (f"INTERACTIVE CONTROLS:\n{struct['interactive_elements'][:1200]}\n\n" if struct["interactive_elements"] else "")
         + f"USER REQUEST: {question}"
     )
@@ -2009,29 +2026,31 @@ async def try_fast_local_command(
         }
         words = open_target.split()
         has_url_chars = any(ch in open_target for ch in (".", "/", ":", "?"))
-        if open_target and 1 <= len(words) <= 2 and not has_url_chars and not any(w in disallowed_words for w in words):
-            settings_pages = {
-                "settings": "settings",
-                "bluetooth": "bluetooth",
-                "bluetooth settings": "bluetooth",
-                "wifi": "wifi",
-                "wi-fi": "wifi",
-                "wifi settings": "wifi",
-                "wi-fi settings": "wifi",
-                "display settings": "display",
-                "battery settings": "battery",
-                "accessibility settings": "accessibility",
-                "app settings": "apps",
-                "apps settings": "apps",
-                "notification settings": "notifications",
-                "notifications settings": "notifications",
-            }
-            common_apps = {
-                "whatsapp", "youtube", "chrome", "google", "instagram", "snapchat", "telegram",
-                "spotify", "calculator", "calc", "camera", "gmail", "maps", "clock",
-                "contacts", "messages", "gallery", "photos", "files", "notepad",
-                "explorer", "vscode", "edge", "firefox", "word", "excel",
-            }
+        settings_pages = {
+            "settings": "settings",
+            "bluetooth": "bluetooth",
+            "bluetooth settings": "bluetooth",
+            "wifi": "wifi",
+            "wi-fi": "wifi",
+            "wifi settings": "wifi",
+            "wi-fi settings": "wifi",
+            "display settings": "display",
+            "battery settings": "battery",
+            "accessibility settings": "accessibility",
+            "app settings": "apps",
+            "apps settings": "apps",
+            "notification settings": "notifications",
+            "notifications settings": "notifications",
+        }
+        common_apps = {
+            "whatsapp", "youtube", "chrome", "google chrome", "google", "instagram", "snapchat", "telegram",
+            "spotify", "calculator", "calc", "camera", "gmail", "maps", "clock",
+            "contacts", "messages", "gallery", "photos", "files", "file explorer", "file manager",
+            "notepad", "explorer", "vscode", "vs code", "edge", "microsoft edge", "firefox",
+            "word", "excel", "paint", "task manager", "play store",
+        }
+        is_explicit_known = open_target in settings_pages or open_target in common_apps
+        if open_target and 1 <= len(words) <= 2 and not has_url_chars and (is_explicit_known or not any(w in disallowed_words for w in words)):
             db_mod = db_module or db
             if getattr(db_mod, "is_sqlite", False):
                 dev_res = resolve_screen_target_device(

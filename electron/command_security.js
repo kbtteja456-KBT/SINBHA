@@ -1516,6 +1516,10 @@ public class WinFast {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
@@ -1578,17 +1582,24 @@ public class WinFast {
       string rawT = GetTitle(h);
       if (string.IsNullOrEmpty(rawT) || IsOwn(rawT)) return true;
       string t = rawT.ToLowerInvariant();
-      if (t.Contains(hLow) || (hLow == "edge" && t.Contains("microsoft") && t.Contains("edge")) || (hLow == "chrome" && t.Contains("chrome")) || (hLow == "notepad" && t.Contains("notepad"))) {
+      if (t.Contains(hLow) || (hLow == "edge" && t.Contains("microsoft") && t.Contains("edge")) || (hLow == "chrome" && t.Contains("chrome")) || (hLow == "notepad" && t.Contains("notepad")) || ((hLow == "calc" || hLow == "calculator") && t.Contains("calculator")) || ((hLow == "explorer" || hLow == "file explorer" || hLow == "files") && (t.Contains("explorer") || t.Contains("home") || t.Contains("this pc")))) {
         matched = h;
         return false;
       }
       return true;
     }, IntPtr.Zero);
     if (matched != IntPtr.Zero) {
+      IntPtr fg = GetForegroundWindow();
+      uint dummyPid = 0;
+      uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummyPid) : 0;
+      uint curThread = GetCurrentThreadId();
+      if (fgThread != 0 && fgThread != curThread) AttachThreadInput(curThread, fgThread, true);
       ShowWindow(matched, 9);
       keybd_event(0x12, 0, 0, UIntPtr.Zero);
+      BringWindowToTop(matched);
       SetForegroundWindow(matched);
       keybd_event(0x12, 0, 2, UIntPtr.Zero);
+      if (fgThread != 0 && fgThread != curThread) AttachThreadInput(curThread, fgThread, false);
       return GetTitle(matched);
     }
     return "";
@@ -1924,6 +1935,10 @@ public class WinScreen {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
@@ -2150,6 +2165,10 @@ public class WinFocus {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }

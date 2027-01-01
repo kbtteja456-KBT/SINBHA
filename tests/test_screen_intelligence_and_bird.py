@@ -1216,3 +1216,107 @@ class TestScreenIntelligenceAndCodingAssistant:
         assert "FocusByHint" in sec and "focusLaunchedDesktopWindow" in sec
         kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
         assert "getCurrentPackageName()" in kt and "settings_intent_fallback" in kt
+
+    @pytest.mark.asyncio
+    async def test_v1457_device_apps_large_prompt_gemini_routing_explorer_and_focus_contract(self):
+        from app.agent_tools import handle_get_device_status, handle_list_devices
+        from app.screen_intelligence import _call_text_llm
+
+        uid, _ = _setup_verified_user_and_devices()
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.get_device_supported_tools.return_value = ["open_app", "open_url", "desktop_screen_action"]
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"success": True, "opened": "explorer.exe"}}
+        )
+        fake_devices = [
+            {
+                "device_id": "android_phone_1",
+                "name": "Realme Phone",
+                "device_name": "Realme Phone",
+                "platform": "android",
+                "status": "trusted",
+                "online": True,
+                "battery_level": 80,
+                "installed_apps": [
+                    {"name": "WhatsApp", "package": "com.whatsapp"},
+                    {"name": "YouTube", "package": "com.google.android.youtube"},
+                    {"name": "Chrome", "package": "com.android.chrome"},
+                ],
+            }
+        ]
+        mock_db = MagicMock()
+        mock_db.get_user_devices.return_value = fake_devices
+        ctx = {"db": mock_db, "relay_manager": mock_relay}
+
+        # 1. handle_list_devices & handle_get_device_status expose installed_apps_count + installed_apps names
+        list_res = await handle_list_devices(uid, {}, ctx)
+        assert list_res["devices"][0]["installed_apps_count"] == 3
+        assert "WhatsApp" in list_res["devices"][0]["installed_apps"]
+
+        status_res = await handle_get_device_status(uid, {"target_device": "phone"}, ctx)
+        assert status_res["installed_apps_count"] == 3
+        assert "YouTube" in status_res["installed_apps"]
+
+        # 2. _call_text_llm routes large screen prompts (>1200 chars) to Gemini first, skipping 8K Groq 429s
+        called_models = []
+
+        class _FakeResp:
+            def __init__(self, status_code, body):
+                self.status_code = status_code
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        async def _fake_post(endpoint, headers=None, json=None):
+            called_models.append((endpoint, json["model"]))
+            return _FakeResp(200, {"choices": [{"message": {"content": "Wikipedia summary ok"}}]})
+
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(side_effect=_fake_post)
+        fake_chain = [
+            {"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk1", "endpoint": "https://api.groq.com/chat"},
+            {"provider": "groq", "model": "openai/gpt-oss-120b", "api_key": "gk2", "endpoint": "https://api.groq.com/chat"},
+            {"provider": "gemini", "model": "gemini-3-flash-preview", "api_key": "gemk", "endpoint": "https://generativelanguage.googleapis.com/chat"},
+        ]
+        with patch("app.screen_intelligence.build_ordered_provider_chain", return_value=fake_chain), \
+             patch("app.agent_loop._get_llm_http_client", return_value=fake_client):
+            ok, txt = await _call_text_llm("Summarize screen", "X" * 1500, max_tokens=200)
+        assert ok is True and "Wikipedia" in txt
+        assert called_models[0][1] == "gemini-3-flash-preview"
+
+        # 3. _call_text_llm iterates up to chain[:8] on 429/404 and succeeds on 6th candidate
+        attempt_models = []
+
+        async def _fake_post_failover(endpoint, headers=None, json=None):
+            attempt_models.append(json["model"])
+            if len(attempt_models) <= 4:
+                return _FakeResp(429, {})
+            if len(attempt_models) == 5:
+                return _FakeResp(404, {})
+            return _FakeResp(200, {"choices": [{"message": {"content": "Recovered on 6th"}}]})
+
+        fake_client2 = MagicMock()
+        fake_client2.post = AsyncMock(side_effect=_fake_post_failover)
+        big_chain = [
+            {"provider": "groq", "model": f"m{i}", "api_key": f"k{i}", "endpoint": "https://api.groq.com/chat"}
+            for i in range(6)
+        ]
+        with patch("app.screen_intelligence.build_ordered_provider_chain", return_value=big_chain), \
+             patch("app.agent_loop._get_llm_http_client", return_value=fake_client2):
+            ok2, txt2 = await _call_text_llm("Sys", "short prompt", max_tokens=100)
+        assert ok2 is True and txt2 == "Recovered on 6th"
+        assert len(attempt_models) == 6
+
+        # 4. try_fast_local_command maps "open file explorer on my laptop"
+        mock_relay.active_websockets = {(uid, "win_laptop_1"): MagicMock()}
+        fast_res = await try_fast_local_command(uid, "Open file explorer on my laptop", mock_relay, db_module=db)
+        assert fast_res is not None
+        assert fast_res["action_receipt"]["status"] == "succeeded"
+
+        # 5. Desktop WinFast AttachThreadInput + BringWindowToTop contract
+        sec = Path("electron/command_security.js").read_text(encoding="utf-8")
+        assert "AttachThreadInput" in sec and "BringWindowToTop" in sec
+
