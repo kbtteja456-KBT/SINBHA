@@ -932,7 +932,12 @@ async def run_agent_loop(
         call_creds = {**creds, "_fast_failover": True} if fallback_candidates else creds
         if step > 0 and tool_calls_log:
             last_tool = tool_calls_log[-1].get("tool")
-            if last_tool not in ("find_installed_app", "search_web", "fetch_page", "get_inbox_notifications", "list_devices"):
+            msg_low = f" {(user_message or '').lower()} "
+            is_multi_cmd = any(sep in msg_low for sep in (" and ", " then ", ",")) or len(msg_low) > 65
+            if (
+                not is_multi_cmd
+                and last_tool not in ("find_installed_app", "search_web", "fetch_page", "get_inbox_notifications", "list_devices", "open_app", "open_url", "open_settings")
+            ):
                 current_tools = None
                 call_creds = {**call_creds, "_synth_max_tokens": 240}
 

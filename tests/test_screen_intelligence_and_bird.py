@@ -1526,6 +1526,27 @@ class TestScreenIntelligenceAndCodingAssistant:
         llm_tel.user_tokens_today[uid] = 999999
         assert check_spending_and_user_limits(uid, user_email="kbtteja963@gmail.com") == (True, None)
         assert check_spending_and_user_limits(uid, user_email="someoneelse@example.com")[0] is False
+        llm_tel.user_tokens_today.pop(uid, None)
+
+        # 11. Multi-step run_agent_loop keeps tools enabled on step > 0 after open_app so Groq never hits tool_choice=none 400
+        from app.agent_loop import run_agent_loop
+        step_tools_seen = []
+
+        async def _fake_multi_llm(msgs, tools_list, creds):
+            step_tools_seen.append(tools_list)
+            if len(step_tools_seen) == 1:
+                return {"success": True, "message": {"role": "assistant", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "open_app", "arguments": json.dumps({"name": "youtube", "target_device": "phone"})}}]}, "provider": "groq", "model": "openai/gpt-oss-20b", "finish_reason": "tool_calls"}
+            if len(step_tools_seen) == 2:
+                return {"success": True, "message": {"role": "assistant", "tool_calls": [{"id": "t2", "type": "function", "function": {"name": "screen_interact", "arguments": json.dumps({"goal": "scroll down and read videos", "target_device": "phone"})}}]}, "provider": "groq", "model": "openai/gpt-oss-20b", "finish_reason": "tool_calls"}
+            return {"success": True, "message": {"role": "assistant", "content": "Opened and scrolled YouTube"}, "provider": "groq", "model": "openai/gpt-oss-20b", "finish_reason": "stop"}
+
+        with patch("app.agent_loop._call_llm_with_tools", new=AsyncMock(side_effect=_fake_multi_llm)), \
+             patch("app.agent_loop.get_llm_credentials", return_value={"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk", "endpoint": "https://e"}), \
+             patch("app.agent_tools.handle_open_app", new=AsyncMock(return_value={"success": True, "message": "Opened YouTube"})), \
+             patch("app.agent_tools.handle_screen_interact", new=AsyncMock(return_value={"success": True, "message": "Scrolled and read"})):
+            m_res = await run_agent_loop(uid, "Open youtube on my phone, scroll down, and tell me what videos you see", [], [], db.get_user_devices(uid), db_module=db)
+        assert step_tools_seen[1] is not None and "YouTube" in m_res.reply
+
 
 
 
