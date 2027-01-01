@@ -74,9 +74,14 @@ DEFAULT_MODELS = {
     "groq": [
         {"id": "openai/gpt-oss-20b", "supports_tools": True, "tpm": 8000, "tpd": 200000, "cost_in": 0.0, "cost_out": 0.0},
         {"id": "openai/gpt-oss-120b", "supports_tools": True, "tpm": 8000, "tpd": 200000, "cost_in": 0.0, "cost_out": 0.0},
+        {"id": "qwen/qwen3-32b", "supports_tools": True, "tpm": 6000, "tpd": 500000, "cost_in": 0.0, "cost_out": 0.0},
     ],
     "gemini": [
         {"id": "gemini-3-flash-preview", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
+        {"id": "gemini-flash-latest", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
+        {"id": "gemini-3.8-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
+        {"id": "gemini-3.8-flash-lite", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
+        {"id": "gemini-3.5-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
         {"id": "gemini-2.5-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
     ],
     "openrouter": [
@@ -141,6 +146,25 @@ class LLMTelemetry:
         if not api_key:
             return False
         return self.is_locked_out(self._key_lockout_id(api_key))
+
+    def mark_key_model_lockout(self, api_key: str, model: str, duration_seconds: float, reason: str = ""):
+        if not api_key:
+            return
+        m_clean = (model or "").strip().lower()
+        if not m_clean:
+            self.mark_key_lockout(api_key, duration_seconds, reason)
+            return
+        self.mark_lockout(f"{self._key_lockout_id(api_key)}:{m_clean}", duration_seconds, reason)
+
+    def is_key_model_locked_out(self, api_key: str, model: str) -> bool:
+        if not api_key:
+            return False
+        if self.is_key_locked_out(api_key):
+            return True
+        m_clean = (model or "").strip().lower()
+        if not m_clean:
+            return False
+        return self.is_locked_out(f"{self._key_lockout_id(api_key)}:{m_clean}")
 
     def record_usage(
         self,
@@ -376,27 +400,34 @@ def build_ordered_provider_chain(
             is_legacy_k2 = bool(legacy_key2 and gkey == legacy_key2)
             if is_legacy_k2 and telemetry.is_locked_out("groq2"):
                 continue
-            mdl = groq_model2 if is_legacy_k2 else preferred_model
-            if telemetry.is_locked_out(f"groq:{mdl}"):
+            cand_mdl = groq_model2 if is_legacy_k2 else preferred_model
+            chosen_mdl = None
+            for try_m in (cand_mdl, "openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3-32b"):
+                if not telemetry.is_locked_out(f"groq:{try_m}") and not telemetry.is_key_model_locked_out(gkey, try_m):
+                    chosen_mdl = try_m
+                    break
+            if not chosen_mdl:
                 continue
             chain.append({
                 "provider": "groq",
                 "api_key": gkey,
-                "model": mdl,
+                "model": chosen_mdl,
                 "endpoint": "https://api.groq.com/openai/v1/chat/completions",
                 "supports_tools": True,
-                "reasoning_effort": "low" if "gpt-oss" in mdl.lower() else None
+                "reasoning_effort": "low" if "gpt-oss" in chosen_mdl.lower() else None
             })
 
     # 3. Google AI Studio Pool (round-robin healthy Gemini keys)
     if gemini_keys and "gemini" not in disabled_set and not telemetry.is_locked_out("gemini"):
         gemini_model = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
-        if gemini_model == "gemini-3.8-flash" or telemetry.is_locked_out(f"gemini:{gemini_model}"):
-            for alt_gem in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"):
+        if telemetry.is_locked_out(f"gemini:{gemini_model}"):
+            for alt_gem in ("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"):
                 if not telemetry.is_locked_out(f"gemini:{alt_gem}"):
                     gemini_model = alt_gem
                     break
         for gem_key in _rotate_healthy_keys("gemini", gemini_keys):
+            if telemetry.is_key_model_locked_out(gem_key, gemini_model):
+                continue
             chain.append({
                 "provider": "gemini",
                 "api_key": gem_key,

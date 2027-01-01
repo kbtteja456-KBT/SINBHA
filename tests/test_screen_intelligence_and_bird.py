@@ -1615,8 +1615,34 @@ class TestScreenIntelligenceAndCodingAssistant:
         # 4. Native ranked matching contracts
         acc_kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaAccessibilityService.kt").read_text(encoding="utf-8")
         assert "fun findBestMatchingNode(" in acc_kt and "fun targetAliasesForMatch(" in acc_kt
+        assert "findMatchingNode(" not in acc_kt
         sec_js = Path("electron/command_security.js").read_text(encoding="utf-8")
         assert "procLow" in sec_js and "aliasMap" in sec_js
+
+        # 5. Per-(key, model) lockout leaves sibling models on the same key available + Gemini 3.8/flash-latest preserved
+        from app.llm_provider_config import telemetry, build_ordered_provider_chain
+        telemetry.lockouts.clear()
+        telemetry.mark_key_model_lockout("gsk_pool_a", "openai/gpt-oss-20b", 120.0, "daily_rate_limit")
+        assert telemetry.is_key_model_locked_out("gsk_pool_a", "openai/gpt-oss-20b") is True
+        assert telemetry.is_key_model_locked_out("gsk_pool_a", "openai/gpt-oss-120b") is False
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_pool_a", "GEMINI_API_KEY": "gem_k1", "GEMINI_MODEL": "gemini-3.8-flash"}, clear=False):
+            ch = build_ordered_provider_chain("auto")
+            groq_c = [c for c in ch if c["provider"] == "groq"]
+            gem_c = [c for c in ch if c["provider"] == "gemini"]
+            assert groq_c and groq_c[0]["model"] == "openai/gpt-oss-120b"
+            assert gem_c and gem_c[0]["model"] == "gemini-3.8-flash"
+        telemetry.lockouts.clear()
+
+        # 6. Fast-local screen explain matches "explain what is visible on my laptop screen right now" & "what is in notepad"
+        from app.screen_intelligence import try_fast_local_command
+        for q_phrase in (
+            "Explain what is visible on my laptop screen right now",
+            "What is in Notepad on my laptop?",
+        ):
+            with patch("app.screen_intelligence.inspect_and_explain_screen", new=AsyncMock(return_value={"success": True, "target_device": "BHANUTEJA", "message": "Notepad shows hello."})):
+                fast_r = await try_fast_local_command(uid, q_phrase, relay_manager=mock_relay, db_module=db, source_device="laptop")
+                assert fast_r and fast_r.get("fast_path") is True
+
 
 
 

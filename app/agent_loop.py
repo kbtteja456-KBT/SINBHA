@@ -413,16 +413,16 @@ async def _call_llm_with_tools(
                     pass
                 is_daily_limit = "tokens per day" in err_text or "tpd" in err_text
                 if is_daily_limit:
-                    telemetry.mark_key_lockout(creds.get("api_key", ""), 300.0, "daily_rate_limit")
+                    telemetry.mark_key_model_lockout(creds.get("api_key", ""), model, 300.0, "daily_rate_limit")
                     return {"success": False, "error": "rate_limit", "status": 429, "provider": provider, "model": model, "daily_limit": True}
                 if attempt < max_retries:
                     # Brief backoff before retrying transient minute limits
                     await asyncio.sleep(0.35)
                     continue
                 if fast_failover:
-                    telemetry.mark_key_lockout(creds.get("api_key", ""), 45.0, "rate_limit")
+                    telemetry.mark_key_model_lockout(creds.get("api_key", ""), model, 45.0, "rate_limit")
                 else:
-                    telemetry.mark_key_lockout(creds.get("api_key", ""), 60.0, "rate_limit")
+                    telemetry.mark_key_model_lockout(creds.get("api_key", ""), model, 60.0, "rate_limit")
                     telemetry.mark_lockout(f"{provider}:{model}", 50.0, "rate_limit")
                 return {"success": False, "error": "rate_limit", "status": 429, "provider": provider, "model": model, "daily_limit": False}
 
@@ -543,27 +543,37 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
     # 1. Separate keys & alternate providers first (independent rate limits / 1M+ TPM on Gemini)
     full_chain = build_ordered_provider_chain(active_pref="auto")
     for c in full_chain:
-        _add_unique(c)
+        if not telemetry.is_key_model_locked_out(c.get("api_key", ""), c.get("model", "")):
+            _add_unique(c)
 
-    # Always ensure gemini-3-flash-preview is available for every Gemini key if primary wasn't Groq/Gemini 3
+    # Always ensure healthy Gemini Flash alternates are available when earlier Gemini model is preview/retired
     for c in full_chain:
-        if (c.get("provider") or "").lower() == "gemini" and not telemetry.is_locked_out("gemini:gemini-3-flash-preview"):
-            g3 = dict(c)
-            g3["model"] = "gemini-3-flash-preview"
-            _add_unique(g3)
+        if (c.get("provider") or "").lower() == "gemini":
+            for sec_g in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+                if not telemetry.is_locked_out(f"gemini:{sec_g}") and not telemetry.is_key_model_locked_out(c.get("api_key", ""), sec_g):
+                    g_alt = dict(c)
+                    g_alt["model"] = sec_g
+                    _add_unique(g_alt)
 
-    # 2. Secondary models on current provider (Groq has separate TPM/TPD per model)
+    # 2. Secondary models across current/all Groq keys (Groq enforces separate TPM/TPD per model per key)
     if provider == "groq":
-        for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
-            if sec_model != model and not telemetry.is_locked_out(f"groq:{sec_model}"):
-                fb = dict(creds)
-                fb["model"] = sec_model
-                fb["reasoning_effort"] = "low" if "gpt-oss" in sec_model else None
-                _add_unique(fb)
+        groq_keys_seen = []
+        for k_src in ([creds] + [c for c in full_chain if (c.get("provider") or "").lower() == "groq"]):
+            ak = k_src.get("api_key", "")
+            if ak and ak not in groq_keys_seen and not telemetry.is_key_locked_out(ak):
+                groq_keys_seen.append(ak)
+                for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3-32b"):
+                    if not telemetry.is_locked_out(f"groq:{sec_model}") and not telemetry.is_key_model_locked_out(ak, sec_model):
+                        fb = dict(k_src)
+                        fb["provider"] = "groq"
+                        fb["endpoint"] = "https://api.groq.com/openai/v1/chat/completions"
+                        fb["model"] = sec_model
+                        fb["reasoning_effort"] = "low" if "gpt-oss" in sec_model else None
+                        _add_unique(fb)
     elif provider == "gemini":
         gem_env = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
-        for sec_model in (gem_env, "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"):
-            if sec_model and sec_model != model and not telemetry.is_locked_out(f"gemini:{sec_model}"):
+        for sec_model in (gem_env, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"):
+            if sec_model and sec_model != model and not telemetry.is_locked_out(f"gemini:{sec_model}") and not telemetry.is_key_model_locked_out(primary_key, sec_model):
                 fb = dict(creds)
                 fb["model"] = sec_model
                 _add_unique(fb)

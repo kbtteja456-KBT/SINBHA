@@ -487,6 +487,7 @@ async def analyze_screen_with_vision(
     Never saves images to disk. Prioritizes Gemini Vision (1M TPM & strong OCR).
     """
     from app.agent_loop import _get_llm_http_client
+    from app.llm_provider_config import telemetry
 
     if not img_b64:
         return None
@@ -503,10 +504,10 @@ async def analyze_screen_with_vision(
             cand = dict(c)
             if prov == "gemini":
                 if "gemini" not in model.lower():
-                    cand["model"] = "gemini-2.5-flash"
-                vision_cands.append(cand)
-                if cand["model"] != "gemini-2.0-flash":
-                    vision_cands.append({**cand, "model": "gemini-2.0-flash"})
+                    cand["model"] = "gemini-3-flash-preview"
+                for g_vis in (cand["model"], "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+                    if not telemetry.is_locked_out(f"gemini:{g_vis}"):
+                        vision_cands.append({**cand, "model": g_vis})
             elif prov == "openrouter":
                 cand["model"] = "google/gemini-2.5-flash-lite"
                 vision_cands.append(cand)
@@ -604,6 +605,7 @@ async def call_vision_action_model(
     (e.g. Google Colab, web apps, IDE buttons). Scales normalized/image coordinates to screen size.
     """
     from app.agent_loop import _get_llm_http_client
+    from app.llm_provider_config import telemetry
 
     if not img_b64:
         return None
@@ -617,8 +619,10 @@ async def call_vision_action_model(
             cand = dict(c)
             if prov == "gemini":
                 if "gemini" not in (cand.get("model") or "").lower():
-                    cand["model"] = "gemini-2.5-flash"
-                vision_cands.append(cand)
+                    cand["model"] = "gemini-3-flash-preview"
+                for g_vis in (cand["model"], "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash"):
+                    if not telemetry.is_locked_out(f"gemini:{g_vis}"):
+                        vision_cands.append({**cand, "model": g_vis})
             elif prov == "openrouter":
                 cand["model"] = "google/gemini-2.5-flash-lite"
                 vision_cands.append(cand)
@@ -892,18 +896,43 @@ async def _call_text_llm(system_prompt: str, user_prompt: str, max_tokens: int =
         return False, "No AI credentials configured."
 
     # For large screen/coding prompts (>1,200 chars), put 1M-TPM Gemini Flash ahead of 8K-TPM Groq so Wikipedia/YouTube/code pages never trip Groq 429!
+    expanded = []
+    seen_txt = set()
+
+    def _add_txt_cand(c_obj: dict):
+        key_t = ((c_obj.get("provider") or "").lower(), c_obj.get("model") or "", c_obj.get("api_key") or "")
+        if key_t not in seen_txt and not telemetry.is_key_model_locked_out(c_obj.get("api_key", ""), c_obj.get("model", "")) and not telemetry.is_locked_out(f"{key_t[0]}:{key_t[1]}"):
+            seen_txt.add(key_t)
+            expanded.append(dict(c_obj))
+
+    for c in chain:
+        _add_txt_cand(c)
+        prov_c = (c.get("provider") or "").lower()
+        if prov_c == "gemini":
+            for sec_g in ("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"):
+                _add_txt_cand({**c, "model": sec_g})
+        elif prov_c == "groq":
+            for sec_q in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3-32b"):
+                _add_txt_cand({**c, "model": sec_q, "reasoning_effort": "low" if "gpt-oss" in sec_q else None})
+        elif prov_c == "openrouter":
+            for sec_o in ("google/gemini-2.5-flash-lite", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"):
+                _add_txt_cand({**c, "model": sec_o})
+
     if len(user_prompt or "") > 1200:
-        gem_first = [c for c in chain if (c.get("provider") or "").lower() == "gemini"]
-        other_c = [c for c in chain if (c.get("provider") or "").lower() != "gemini"]
+        gem_first = [c for c in expanded if (c.get("provider") or "").lower() == "gemini"]
+        other_c = [c for c in expanded if (c.get("provider") or "").lower() != "gemini"]
         ordered_chain = gem_first + other_c
     else:
-        ordered_chain = chain
+        ordered_chain = expanded
 
     client = _get_llm_http_client()
     last_err = "unknown"
-    for cand in ordered_chain[:8]:
+    for cand in ordered_chain:
         prov = (cand.get("provider") or "groq").lower()
         api_key = cand.get("api_key", "")
+        mdl_name = cand.get("model", "openai/gpt-oss-20b")
+        if telemetry.is_key_model_locked_out(api_key, mdl_name) or telemetry.is_locked_out(f"{prov}:{mdl_name}"):
+            continue
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -934,11 +963,15 @@ async def _call_text_llm(system_prompt: str, user_prompt: str, max_tokens: int =
                     return True, txt
                 last_err = "empty_response"
             elif resp.status_code == 429:
-                telemetry.mark_key_lockout(api_key, 45.0, "rate_limit")
+                is_daily = "tokens per day" in resp.text.lower() or "tpd" in resp.text.lower()
+                telemetry.mark_key_model_lockout(api_key, mdl_name, 300.0 if is_daily else 45.0, "daily_rate_limit" if is_daily else "rate_limit")
                 last_err = "HTTP 429"
             elif resp.status_code == 404:
-                telemetry.mark_lockout(f"{prov}:{cand.get('model', '')}", 3600.0, "model_not_found")
+                telemetry.mark_lockout(f"{prov}:{mdl_name}", 3600.0, "model_not_found")
                 last_err = "HTTP 404"
+            elif resp.status_code == 402:
+                telemetry.mark_key_lockout(api_key, 3600.0, "insufficient_credits")
+                last_err = "HTTP 402"
             else:
                 last_err = f"HTTP {resp.status_code}"
         except Exception as e:
@@ -2272,11 +2305,30 @@ async def try_fast_local_command(
         "read and explain what is on my screen now", "read and explain this screen",
     }
     stripped_read = clean
-    for r_suf in (" on my phone", " on phone", " on my laptop", " on laptop", " on pc"):
+    for r_suf in (" on my phone", " on phone", " on my laptop", " on laptop", " on pc", " right now", " now"):
         if stripped_read.endswith(r_suf):
             stripped_read = stripped_read[: -len(r_suf)].strip()
-            break
-    if clean in screen_read_phrases or stripped_read in screen_read_phrases:
+    has_action_verb = any(
+        f" {v} " in f" {clean} "
+        for v in ("and", "then", "click", "tap", "open", "scroll", "swipe", "type", "write", "solve", "fill", "search", "submit", "send")
+    )
+    is_direct_inspect = (
+        clean in screen_read_phrases
+        or stripped_read in screen_read_phrases
+        or (
+            not has_action_verb
+            and (
+                stripped_read.startswith("what is on my screen")
+                or stripped_read.startswith("what is visible on my")
+                or stripped_read.startswith("explain what is on my")
+                or stripped_read.startswith("explain what is visible on my")
+                or stripped_read.startswith("what is in notepad")
+                or stripped_read.startswith("what is in chrome")
+                or stripped_read.startswith("read what is in notepad")
+            )
+        )
+    )
+    if is_direct_inspect:
         t_rd = time.time()
         rd_res = await inspect_and_explain_screen(
             user_id=user_id,

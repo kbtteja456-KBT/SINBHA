@@ -328,10 +328,19 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
     for c in chain:
         _push(c)
     for c in chain:
-        if (c.get("provider") or "").lower() == "gemini" and not telemetry.is_locked_out("gemini:gemini-3-flash-preview"):
-            g3 = dict(c)
-            g3["model"] = "gemini-3-flash-preview"
-            _push(g3)
+        if (c.get("provider") or "").lower() == "gemini":
+            for sec_g in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+                if not telemetry.is_locked_out(f"gemini:{sec_g}"):
+                    g3 = dict(c)
+                    g3["model"] = sec_g
+                    _push(g3)
+        elif (c.get("provider") or "").lower() == "groq":
+            for sec_q in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3-32b"):
+                if not telemetry.is_locked_out(f"groq:{sec_q}") and not telemetry.is_key_model_locked_out(c.get("api_key", ""), sec_q):
+                    gq = dict(c)
+                    gq["model"] = sec_q
+                    gq["reasoning_effort"] = "low" if "gpt-oss" in sec_q else None
+                    _push(gq)
 
     # Ensure OpenRouter valid models are also queued if primary/Groq keys are rate-limited
     for c in chain:
@@ -416,7 +425,8 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
     for cand in ordered:
         provider = cand.get("provider", "groq").lower()
         api_key = cand.get("api_key", "")
-        if telemetry.is_key_locked_out(api_key) or telemetry.is_locked_out(f"{provider}:{cand.get('model', '')}"):
+        mdl_name = cand.get("model", "")
+        if telemetry.is_key_model_locked_out(api_key, mdl_name) or telemetry.is_locked_out(f"{provider}:{mdl_name}"):
             continue
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -458,13 +468,16 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
                 last_err = "empty_response"
             elif resp.status_code == 429:
                 is_daily = "tokens per day" in resp.text.lower() or "tpd" in resp.text.lower()
-                telemetry.mark_key_lockout(api_key, 300.0 if is_daily else 45.0, "daily_rate_limit" if is_daily else "rate_limit")
-                telemetry.record_error("rate_limit", detail=f"{provider}:{cand.get('model', '')}")
+                telemetry.mark_key_model_lockout(api_key, mdl_name, 300.0 if is_daily else 45.0, "daily_rate_limit" if is_daily else "rate_limit")
+                telemetry.record_error("rate_limit", detail=f"{provider}:{mdl_name}")
                 last_err = "HTTP 429"
             elif resp.status_code == 404:
-                telemetry.mark_lockout(f"{provider}:{cand.get('model', '')}", 3600.0, "model_not_found")
-                telemetry.record_error("model_not_found", detail=f"{provider}:{cand.get('model', '')}")
+                telemetry.mark_lockout(f"{provider}:{mdl_name}", 3600.0, "model_not_found")
+                telemetry.record_error("model_not_found", detail=f"{provider}:{mdl_name}")
                 last_err = "HTTP 404"
+            elif resp.status_code == 402:
+                telemetry.mark_key_lockout(api_key, 3600.0, "insufficient_credits")
+                last_err = "HTTP 402"
             else:
                 last_err = f"HTTP {resp.status_code}"
         except Exception as e:
