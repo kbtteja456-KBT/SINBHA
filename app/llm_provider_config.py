@@ -104,6 +104,7 @@ class LLMTelemetry:
         self.user_tokens_today: Dict[int, int] = {}   # user_id -> total_tokens
         self.spend_today_usd: float = 0.0
         self.errors_today: Dict[str, int] = {}       # error_type -> count
+        self.recent_error_details: List[str] = []
 
     def _reset_if_new_day(self):
         today = time.strftime("%Y-%m-%d")
@@ -113,6 +114,7 @@ class LLMTelemetry:
             self.user_tokens_today.clear()
             self.spend_today_usd = 0.0
             self.errors_today.clear()
+            self.recent_error_details.clear()
 
     def mark_lockout(self, target_key: str, duration_seconds: float, reason: str = ""):
         """Locks out a provider or model (e.g. 'groq' or 'groq:openai/gpt-oss-120b')."""
@@ -165,9 +167,12 @@ class LLMTelemetry:
         self.spend_today_usd += cost
         return cost
 
-    def record_error(self, error_type: str):
+    def record_error(self, error_type: str, detail: Optional[str] = None):
         self._reset_if_new_day()
         self.errors_today[error_type] = self.errors_today.get(error_type, 0) + 1
+        if detail:
+            self.recent_error_details.insert(0, str(detail)[:160])
+            del self.recent_error_details[10:]
 
     def get_summary(self) -> dict:
         self._reset_if_new_day()
@@ -184,6 +189,7 @@ class LLMTelemetry:
             "tokens_today_by_model": dict(self.tokens_today),
             "user_token_counts": dict(self.user_tokens_today),
             "errors_today": dict(self.errors_today),
+            "recent_error_details": list(self.recent_error_details[:10]),
             "active_lockouts": active_lockouts,
             "production_environment": is_production_environment()
         }

@@ -1461,18 +1461,21 @@ class TestScreenIntelligenceAndCodingAssistant:
 
         gem_client = MagicMock()
         gem_client.post = AsyncMock(side_effect=_cap_post)
-        sample_tools = default_registry.openai_tools_list()[:2]
+        sample_tools = [t for t in default_registry.openai_tools_list() if t["function"]["name"] in ("create_task", "list_devices")]
         with patch("app.agent_loop._get_llm_http_client", return_value=gem_client):
             await _call_llm_with_tools(
                 [{"role": "user", "content": "hi"}],
                 sample_tools,
                 {"provider": "gemini", "model": "gemini-3-flash-preview", "api_key": "gemk", "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"},
             )
-        assert "additionalProperties" not in captured_payloads[0]["tools"][0]["function"]["parameters"]
-        first_props = captured_payloads[0]["tools"][0]["function"]["parameters"]["properties"]
+        create_fn = next(t["function"] for t in captured_payloads[0]["tools"] if t["function"]["name"] == "create_task")
+        list_fn = next(t["function"] for t in captured_payloads[0]["tools"] if t["function"]["name"] == "list_devices")
+        assert "additionalProperties" not in create_fn["parameters"]
+        first_props = create_fn["parameters"]["properties"]
         for pdef in first_props.values():
             for banned in ("default", "minLength", "maxLength", "additionalProperties"):
                 assert banned not in pdef
+        assert "parameters" not in list_fn
 
         all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
         sel_tools = _select_relevant_tools(all_names, default_registry, "Open whatsapp on my phone, scroll down and read chats", [], [])

@@ -326,13 +326,15 @@ async def _call_llm_with_tools(
                 if isinstance(params, dict):
                     cleaned_params = {k: params[k] for k in allowed_schema_keys if k in params}
                     props = cleaned_params.get("properties")
-                    if isinstance(props, dict):
+                    if isinstance(props, dict) and props:
                         cleaned_params["properties"] = {
                             pk: {sk: pv[sk] for sk in allowed_schema_keys if sk in pv}
                             for pk, pv in props.items()
                             if isinstance(pv, dict)
                         }
-                    fn["parameters"] = cleaned_params
+                        fn["parameters"] = cleaned_params
+                    else:
+                        fn.pop("parameters", None)
                 clean_tools.append(t_copy)
             payload["tools"] = clean_tools
         else:
@@ -463,7 +465,7 @@ async def _call_llm_with_tools(
                 except Exception:
                     pass
                 log_llm_reliability("http_error", provider, model, attempt=attempt+1, status_code=response.status_code, latency_ms=latency_ms, error_detail=err_detail)
-                telemetry.record_error(f"status_{response.status_code}")
+                telemetry.record_error(f"status_{response.status_code}", detail=f"{provider}:{model} -> {err_detail[:140]}")
                 return {"success": False, "error": f"status_{response.status_code}", "status": response.status_code, "provider": provider, "model": model}
 
         except httpx.TimeoutException:
