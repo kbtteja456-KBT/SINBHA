@@ -317,19 +317,29 @@ async def _call_llm_with_tools(
 
     if tools_list:
         if provider == "gemini":
+            allowed_schema_keys = ("type", "description", "enum", "properties", "required", "items")
             clean_tools = []
             for tl in tools_list:
                 t_copy = json.loads(json.dumps(tl))
                 fn = t_copy.get("function")
-                if isinstance(fn, dict) and isinstance(fn.get("parameters"), dict):
-                    fn["parameters"].pop("additionalProperties", None)
+                params = fn.get("parameters") if isinstance(fn, dict) else None
+                if isinstance(params, dict):
+                    cleaned_params = {k: params[k] for k in allowed_schema_keys if k in params}
+                    props = cleaned_params.get("properties")
+                    if isinstance(props, dict):
+                        cleaned_params["properties"] = {
+                            pk: {sk: pv[sk] for sk in allowed_schema_keys if sk in pv}
+                            for pk, pv in props.items()
+                            if isinstance(pv, dict)
+                        }
+                    fn["parameters"] = cleaned_params
                 clean_tools.append(t_copy)
             payload["tools"] = clean_tools
         else:
             payload["tools"] = tools_list
         payload["tool_choice"] = "auto"
 
-    if creds.get("reasoning_effort"):
+    if creds.get("reasoning_effort") and "gpt-oss" in model.lower():
         payload["reasoning_effort"] = creds["reasoning_effort"]
 
     fast_failover = bool(creds.get("_fast_failover"))

@@ -1469,6 +1469,10 @@ class TestScreenIntelligenceAndCodingAssistant:
                 {"provider": "gemini", "model": "gemini-3-flash-preview", "api_key": "gemk", "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"},
             )
         assert "additionalProperties" not in captured_payloads[0]["tools"][0]["function"]["parameters"]
+        first_props = captured_payloads[0]["tools"][0]["function"]["parameters"]["properties"]
+        for pdef in first_props.values():
+            for banned in ("default", "minLength", "maxLength", "additionalProperties"):
+                assert banned not in pdef
 
         all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
         sel_tools = _select_relevant_tools(all_names, default_registry, "Open whatsapp on my phone, scroll down and read chats", [], [])

@@ -290,11 +290,27 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
     from app.agent_loop import _get_llm_http_client
 
     chain = build_ordered_provider_chain("auto")
+    ordered = []
+    seen = set()
+
+    def _push(c_obj: dict):
+        san = dict(c_obj)
+        if "gpt-oss" not in (san.get("model") or "").lower():
+            san.pop("reasoning_effort", None)
+        ck = ((san.get("provider") or "").lower(), san.get("model") or "", san.get("api_key") or "")
+        if ck not in seen:
+            seen.add(ck)
+            ordered.append(san)
+
     if creds and creds.get("api_key"):
-        seen = {(creds.get("provider"), creds.get("model"))}
-        ordered = [creds] + [c for c in chain if (c.get("provider"), c.get("model")) not in seen]
-    else:
-        ordered = chain
+        _push(creds)
+    for c in chain:
+        _push(c)
+    for c in chain:
+        if (c.get("provider") or "").lower() == "gemini" and not telemetry.is_locked_out("gemini:gemini-3-flash-preview"):
+            g3 = dict(c)
+            g3["model"] = "gemini-3-flash-preview"
+            _push(g3)
 
     if len(prompt_text or "") > 1200 and ordered:
         gem_c = [c for c in ordered if (c.get("provider") or "").lower() == "gemini"]
