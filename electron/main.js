@@ -476,7 +476,7 @@ async function sendDesktopHeartbeat(cookieHeader) {
       is_charging: battery ? battery.isPlugged : true,
       supported_tools: [
         'open_app', 'open_url', 'open_settings', 'find_installed_app',
-        'type_text', 'press_keys', 'desktop_screen_action', 'screen_task',
+        'type_text', 'type_input', 'press_keys', 'desktop_screen_action', 'screen_task',
         'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status'
       ]
     };
@@ -700,7 +700,7 @@ async function connectDesktopWebSocket() {
           is_charging: bat ? bat.isPlugged : true,
           supported_tools: [
             'open_app', 'open_url', 'open_settings', 'find_installed_app',
-            'type_text', 'press_keys', 'desktop_screen_action', 'screen_task',
+            'type_text', 'type_input', 'press_keys', 'desktop_screen_action', 'screen_task',
             'lock_workstation', 'send_note', 'ring_phone', 'emergency_stop', 'get_device_status'
           ]
         }));

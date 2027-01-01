@@ -711,6 +711,7 @@ async def handle_open_url(user_id: int, args: dict, ctx: dict) -> dict:
     db = ctx["db"]
     relay = ctx["relay_manager"]
     url = sanitize_url(args.get("url", ""))
+    browser = sanitize_text_arg(args.get("browser", "default"), 20).lower().strip() or "default"
     target_platform = sanitize_text_arg(args.get("target_device", "laptop"), 20).lower()
 
     if not url:
@@ -744,8 +745,8 @@ async def handle_open_url(user_id: int, args: dict, ctx: dict) -> dict:
         "id": cmd_id,
         "sender_device": trusted[0]["device_id"],
         "target_device": target_dev["device_id"],
-        "type": "open_app",
-        "payload": {"app": "chrome", "url": url},
+        "type": "open_url" if "open_url" in supported else "open_app",
+        "payload": {"url": url, "browser": browser, "app": browser if browser != "default" else "chrome"},
         "created_at": time.time(),
         "expiry": 86400,
     }
@@ -1594,13 +1595,18 @@ async def handle_type_text(user_id: int, args: dict, ctx: dict) -> dict:
         }
 
     is_android_target = "android" in (target_dev.get("platform") or "").lower() or "phone" in (target_dev.get("platform") or "").lower()
-    use_acc_type = is_android_target and (not supported or "type_text" not in supported)
+    use_acc_type = is_android_target and (not supported or ("type_text" not in supported and "type_input" not in supported))
+    preferred_type_cmd = (
+        "accessibility_action"
+        if use_acc_type
+        else ("type_text" if (not supported or "type_text" in supported) else "type_input")
+    )
     cmd_id = f"cmd_type_{int(time.time() * 1000)}"
     cmd_data = {
         "id": cmd_id,
         "sender_device": trusted[0]["device_id"] if trusted else "server",
         "target_device": target_dev["device_id"],
-        "type": "accessibility_action" if use_acc_type else "type_input",
+        "type": preferred_type_cmd,
         "payload": (
             {"action": "type_text", "text": text, "press_enter": press_enter}
             if use_acc_type
@@ -2495,7 +2501,7 @@ _SCHEMA_CREATE_RECURRING_BRIEFING = {
     "properties": {
         "topic": {"type": "string", "description": "Daily briefing topic (e.g. 'Cricket news', 'Software intern jobs')", "minLength": 2, "maxLength": 160},
         "time": {"type": "string", "description": "Daily local schedule time (e.g. '7pm', '19:00', '8:30am')", "minLength": 1, "maxLength": 40},
-        "kind": {"type": "string", "description": "Category: 'news', 'jobs', or 'custom'", "enum": ["news", "jobs", "custom"]},
+        "kind": {"type": "string", "description": "Category: 'news', 'jobs', 'reminder', or 'custom'", "enum": ["news", "jobs", "reminder", "custom"]},
         "search_query": {"type": "string", "description": "Focused web search query to fetch each day", "maxLength": 240},
         "target_device": {"type": "string", "description": "'all', 'phone', or 'laptop'", "maxLength": 30},
     },

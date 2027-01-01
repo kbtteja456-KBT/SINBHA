@@ -602,15 +602,17 @@ class SinbhaCompanionService : Service() {
             return false
         }
 
-        // Poll for window state change for up to 2000ms
+        // Poll for window state change OR active foreground package for up to 2800ms
         val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 2000L) {
+        while (System.currentTimeMillis() - startTime < 2800L) {
             val (lastPkg, lastTime) = SinbhaAccessibilityService.getLastWindowStateChange()
-            if (lastTime >= launchTime && lastPkg.isNotBlank()) {
+            val curPkg = SinbhaAccessibilityService.instance?.getCurrentPackageName() ?: ""
+            val checkPkg = if (lastTime >= launchTime && lastPkg.isNotBlank()) lastPkg else curPkg
+            if (checkPkg.isNotBlank()) {
                 if (targetPackage == null ||
-                    lastPkg.equals(targetPackage, ignoreCase = true) ||
-                    lastPkg.contains(targetPackage, ignoreCase = true) ||
-                    (targetPackage == "settings" && !lastPkg.equals(applicationContext.packageName, ignoreCase = true) && !lastPkg.contains("launcher", ignoreCase = true))
+                    checkPkg.equals(targetPackage, ignoreCase = true) ||
+                    checkPkg.contains(targetPackage, ignoreCase = true) ||
+                    (targetPackage == "settings" && !checkPkg.equals(applicationContext.packageName, ignoreCase = true) && !checkPkg.contains("launcher", ignoreCase = true))
                 ) {
                     return true
                 }
@@ -774,7 +776,17 @@ class SinbhaCompanionService : Service() {
                     val pageStr = payload.optString("page", payload.optString("target", payload.optString("app", "settings")))
                     val launchResult = SinbhaAppLauncher.openSettingsPage(applicationContext, pageStr)
                     if (launchResult.success) {
-                        val verified = verifyLaunchSuccess("settings", launchTime)
+                        var verified = verifyLaunchSuccess("settings", launchTime)
+                        if (launchResult.method == "settings_intent_fallback" && !pageStr.equals("settings", ignoreCase = true)) {
+                            val accSvc = SinbhaAccessibilityService.instance
+                            if (accSvc != null) {
+                                delay(350L)
+                                val tapRes = accSvc.tapElement(pageStr)
+                                if (tapRes.optBoolean("success", false)) {
+                                    verified = true
+                                }
+                            }
+                        }
                         finalOutcome = if (verified) "succeeded" else "sent_not_verified"
                         val resObj = JSONObject().apply {
                             put("page", pageStr)

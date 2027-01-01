@@ -363,6 +363,56 @@ async function safeOpenSettings(page = 'settings') {
 }
 
 /**
+ * Resolves full Windows executable path for browsers/terminals that may not live on %PATH%.
+ */
+function resolveDesktopBinaryPath(binName) {
+  const low = String(binName || '').toLowerCase().trim();
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const local = process.env.LOCALAPPDATA || '';
+  const candidatesByBin = {
+    'chrome.exe': [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ],
+    'msedge.exe': [
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    ],
+    'firefox.exe': [
+      path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+      path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
+    ],
+    'brave.exe': [
+      path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    ],
+  };
+  const list = candidatesByBin[low] || [];
+  for (const p of list) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  if (low === 'wt.exe' && local) {
+    const wt = path.join(local, 'Microsoft', 'WindowsApps', 'wt.exe');
+    if (fs.existsSync(wt)) return wt;
+  }
+  return binName;
+}
+
+/**
+ * Brings an app window (by title/process hint like 'chrome', 'msedge', 'notepad') cleanly to front.
+ */
+async function focusLaunchedDesktopWindow(hint) {
+  const cleanHint = String(hint || '').trim();
+  if (!cleanHint || process.platform !== 'win32') return;
+  try {
+    await callResidentWinWorker({ op: 'focus_app', hint: cleanHint }, 3000);
+  } catch (_) {}
+}
+
+/**
  * Safely launches a desktop app, search, URL, or typing text.
  * NEVER uses shell string interpolation or cmd.exe /c start.
  * Step C2.8 Item 4: Handles shell.openPath string error, listens for spawn 'error' events,
@@ -374,12 +424,17 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
     let searchQuery = null;
     let targetUrl = null;
     let typeText = null;
+    let requestedBrowser = 'default';
 
     if (typeof appNameOrTarget === 'object' && appNameOrTarget !== null) {
       if (appNameOrTarget.app) {
         const vApp = validateAppTarget(String(appNameOrTarget.app));
         if (!vApp.valid) return { success: false, error: vApp.error };
         target = vApp.app;
+      }
+      if (appNameOrTarget.browser || appNameOrTarget.preferred_browser) {
+        const rb = String(appNameOrTarget.browser || appNameOrTarget.preferred_browser).toLowerCase().trim();
+        if (ALLOWED_BROWSERS.has(rb)) requestedBrowser = rb;
       }
       if (appNameOrTarget.search_query || appNameOrTarget.query) {
         const vQuery = validateSearchQuery(String(appNameOrTarget.search_query || appNameOrTarget.query));
@@ -402,9 +457,14 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
       return { success: false, error: 'Invalid launch target' };
     }
 
-    // 1. Direct URL opening (strictly validated against allowed protocols)
+    // 1. Direct URL opening (honor explicit browser like 'edge'/'chrome' when requested)
     if (targetUrl) {
+      if (requestedBrowser !== 'default') {
+        return await openUrlWithBrowser(targetUrl, requestedBrowser);
+      }
       await shell.openExternal(targetUrl);
+      await new Promise(r => setTimeout(r, 250));
+      await focusLaunchedDesktopWindow(target === 'edge' ? 'edge' : 'chrome');
       return { success: true, app: target, method: 'url', url: targetUrl };
     }
 
@@ -489,42 +549,6 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
       }
 
       if (mapping.type === 'binary') {
-        const resolveDesktopBinaryPath = (binName) => {
-          const low = String(binName || '').toLowerCase().trim();
-          const pf = process.env.ProgramFiles || 'C:\\Program Files';
-          const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-          const local = process.env.LOCALAPPDATA || '';
-          const candidatesByBin = {
-            'chrome.exe': [
-              path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-              path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-              path.join(local, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-            ],
-            'msedge.exe': [
-              path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-              path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-              path.join(local, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-            ],
-            'firefox.exe': [
-              path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
-              path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
-            ],
-            'brave.exe': [
-              path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
-              path.join(local, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
-            ],
-          };
-          const list = candidatesByBin[low] || [];
-          for (const p of list) {
-            if (p && fs.existsSync(p)) return p;
-          }
-          if (low === 'wt.exe' && local) {
-            const wt = path.join(local, 'Microsoft', 'WindowsApps', 'wt.exe');
-            if (fs.existsSync(wt)) return wt;
-          }
-          return binName;
-        };
-
         const resolvedBin = resolveDesktopBinaryPath(mapping.binary);
         let spawnError = null;
         const child = spawn(resolvedBin, mapping.args || [], {
@@ -541,6 +565,7 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
             await shell.openExternal(mapping.fallbackUrl);
             const fbVerify = await verifyProcessAppeared(mapping.expected || [mapping.binary], 6000);
             if (fbVerify.verified) {
+              await focusLaunchedDesktopWindow(target);
               return { success: true, status: 'succeeded', app: target, method: 'fallback_url', pid: fbVerify.pid || null };
             }
           } catch (_) {}
@@ -554,6 +579,7 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
         if (!verify.verified) {
           return { success: false, status: 'sent_not_verified', error: verify.error || 'Process or window did not appear within 8 seconds', app: target };
         }
+        await focusLaunchedDesktopWindow(target);
         return { success: true, status: 'succeeded', app: target, method: 'spawn_binary', path: resolvedBin, pid: verify.pid || child.pid };
       }
 
@@ -1176,6 +1202,8 @@ async function openUrlWithBrowser(rawUrl, rawBrowser = 'default') {
 
   if (browser === 'default') {
     await shell.openExternal(url);
+    await new Promise(r => setTimeout(r, 250));
+    await focusLaunchedDesktopWindow('chrome');
     return { success: true, url, browser: 'default' };
   }
 
@@ -1185,15 +1213,20 @@ async function openUrlWithBrowser(rawUrl, rawBrowser = 'default') {
     firefox: 'firefox.exe'
   };
 
-  const binary = browserBinaries[browser];
+  const binary = resolveDesktopBinaryPath(browserBinaries[browser]);
   return new Promise((resolve) => {
     const child = spawn(binary, [url], { shell: false, detached: true, stdio: 'ignore' });
     child.on('error', async () => {
       await shell.openExternal(url);
+      await new Promise(r => setTimeout(r, 250));
+      await focusLaunchedDesktopWindow('chrome');
       resolve({ success: true, url, browser: 'default', fallback: true });
     });
     child.unref();
-    resolve({ success: true, url, browser });
+    setTimeout(async () => {
+      await focusLaunchedDesktopWindow(browser);
+      resolve({ success: true, url, browser, path: binary });
+    }, 320);
   });
 }
 
@@ -1482,6 +1515,7 @@ public class WinFast {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
@@ -1534,6 +1568,31 @@ public class WinFast {
     }, IntPtr.Zero);
     return best != IntPtr.Zero ? best : fg;
   }
+  public static string FocusByHint(string hint) {
+    string hLow = (hint ?? "").Trim().ToLowerInvariant();
+    if (string.IsNullOrEmpty(hLow)) return "";
+    IntPtr matched = IntPtr.Zero;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (h == IntPtr.Zero || !IsWindowVisible(h)) return true;
+      if ((GetWindowLong(h, -20) & 0x00000080) != 0) return true;
+      string rawT = GetTitle(h);
+      if (string.IsNullOrEmpty(rawT) || IsOwn(rawT)) return true;
+      string t = rawT.ToLowerInvariant();
+      if (t.Contains(hLow) || (hLow == "edge" && t.Contains("microsoft") && t.Contains("edge")) || (hLow == "chrome" && t.Contains("chrome")) || (hLow == "notepad" && t.Contains("notepad"))) {
+        matched = h;
+        return false;
+      }
+      return true;
+    }, IntPtr.Zero);
+    if (matched != IntPtr.Zero) {
+      ShowWindow(matched, 9);
+      keybd_event(0x12, 0, 0, UIntPtr.Zero);
+      SetForegroundWindow(matched);
+      keybd_event(0x12, 0, 2, UIntPtr.Zero);
+      return GetTitle(matched);
+    }
+    return "";
+  }
 }
 '
 [WinFast]::SetProcessDPIAware() | Out-Null
@@ -1563,6 +1622,10 @@ while ($true) {
       $fgNow = [WinFast]::GetForegroundWindow()
       if ($hwnd -ne [IntPtr]::Zero -and $hwnd -ne $fgNow) { [WinFast]::SetForegroundWindow($hwnd) | Out-Null }
       $outObj = @{ title = [WinFast]::GetTitle($hwnd) }
+    } elseif ($op -eq 'focus_app') {
+      $hint = ([string]$req.hint).Trim()
+      $ft = [WinFast]::FocusByHint($hint)
+      $outObj = @{ title = $ft; found = [bool]($ft -ne '') }
     } elseif ($op -eq 'click_point') {
       $cx = [int]$req.x; $cy = [int]$req.y
       [WinFast]::SetCursorPos($cx, $cy) | Out-Null
@@ -1860,6 +1923,7 @@ public class WinScreen {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
@@ -2085,6 +2149,7 @@ public class WinFocus {
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int c);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }

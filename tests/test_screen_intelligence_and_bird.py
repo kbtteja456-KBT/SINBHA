@@ -1173,3 +1173,46 @@ class TestScreenIntelligenceAndCodingAssistant:
         home_fast = await try_fast_local_command(uid, "go to home screen on my phone", mock_relay, db_module=db)
         assert home_fast is not None
         assert home_fast["action_receipt"]["status"] == "succeeded"
+
+    @pytest.mark.asyncio
+    async def test_windows_type_text_browser_selection_daily_reminder_and_android_settings_tap(self):
+        from app.agent_tools import handle_type_text, handle_open_url
+        from app.recurring_scheduler import execute_briefing_item
+
+        uid, _ = _setup_verified_user_and_devices()
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.get_device_supported_tools.return_value = ["open_app", "open_url", "type_text", "desktop_screen_action"]
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(return_value={"status": "succeeded", "result": {"success": True}})
+        ctx = {"db": db, "relay_manager": mock_relay}
+
+        # 1. handle_type_text targeting laptop supporting 'type_text' MUST send type='type_text' (never UNSUPPORTED type_input)
+        t_res = await handle_type_text(uid, {"text": "iam bhanuteja", "target_device": "laptop"}, ctx)
+        assert t_res["success"] is True
+        relayed_type = mock_relay.relay_command.call_args.args[1]
+        assert relayed_type["type"] == "type_text"
+
+        # 2. handle_open_url preserves browser='edge' via type='open_url'
+        mock_relay.relay_command.reset_mock()
+        u_res = await handle_open_url(uid, {"url": "https://www.instagram.com", "browser": "edge", "target_device": "laptop"}, ctx)
+        assert u_res["success"] is True
+        relayed_url = mock_relay.relay_command.call_args.args[1]
+        assert relayed_url["type"] == "open_url"
+        assert relayed_url["payload"]["browser"] == "edge"
+
+        # 3. Daily reminder mode skips web search and pushes device note cleanly
+        rem_res = await execute_briefing_item(
+            uid,
+            {"topic": "Post reel on Instagram", "kind": "reminder", "target_device": "all"},
+            db_module=db,
+            relay_manager=mock_relay,
+        )
+        assert rem_res["success"] is True
+        assert "Daily Reminder: Post reel on Instagram" in rem_res["summary"]
+
+        # 4. Native contracts: FocusByHint in command_security.js + settings_intent_fallback tap in SinbhaCompanionService.kt
+        sec = Path("electron/command_security.js").read_text(encoding="utf-8")
+        assert "FocusByHint" in sec and "focusLaunchedDesktopWindow" in sec
+        kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaCompanionService.kt").read_text(encoding="utf-8")
+        assert "getCurrentPackageName()" in kt and "settings_intent_fallback" in kt

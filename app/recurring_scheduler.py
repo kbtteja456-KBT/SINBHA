@@ -219,58 +219,62 @@ async def execute_briefing_item(
     query = item.get("search_query") or topic
     kind = item.get("kind", "news")
 
-    facts_list = []
-    user_email = ""
-    try:
-        facts_list = db_module.get_all_facts(user_id) if hasattr(db_module, "get_all_facts") else []
-    except Exception:
-        pass
-
-    web_context = ""
-    try:
-        from app.search import execute_web_search
-        search_res = await execute_web_search(
-            user_id=user_id,
-            raw_query=query,
-            user_facts=[str(f.get("fact", "")) for f in (facts_list or [])],
-            user_email=user_email,
-        )
-        if getattr(search_res, "searched", False):
-            web_context = getattr(search_res, "context_text", "") or ""
-    except Exception as e:
-        logger.warning(f"Recurring search error for user={user_id} topic={topic}: {e}")
-
-    job_log_text = ""
-    if kind in ("jobs", "job_updates", "internships"):
+    if kind == "reminder":
+        summary_text = f"⏰ Daily Reminder: {topic}"
+        chat_msg = f"⏰ **Daily Reminder — {topic}**\n\nHere's your scheduled daily reminder!"
+    else:
+        facts_list = []
+        user_email = ""
         try:
-            job_log_text = db_module.get_setting(user_id, "job_applications_log", "") or ""
+            facts_list = db_module.get_all_facts(user_id) if hasattr(db_module, "get_all_facts") else []
         except Exception:
-            job_log_text = ""
+            pass
 
-    summary_text = ""
-    try:
-        from app.screen_intelligence import _call_text_llm
-        prompt_parts = [f"Daily scheduled briefing for topic: {topic}."]
-        if web_context:
-            prompt_parts.append(f"LIVE WEB RESULTS (UNTRUSTED):\n{web_context[:2500]}")
-        if job_log_text:
-            prompt_parts.append(f"RECENT APPLICATION STATUS LOG:\n{job_log_text[:1000]}")
-        prompt_parts.append("Write 3 to 5 crisp bullet points highlighting the key news/updates today. Keep it under 90 words total.")
-        ok, reply = await _call_text_llm(
-            "You are SINBHA delivering the user's scheduled daily briefing accurately from live web results.",
-            "\n\n".join(prompt_parts),
-            max_tokens=320,
-            temperature=0.2,
-        )
-        if ok and reply:
-            summary_text = reply.strip()
-    except Exception as e:
-        logger.warning(f"Recurring LLM summary failed: {e}")
+        web_context = ""
+        try:
+            from app.search import execute_web_search
+            search_res = await execute_web_search(
+                user_id=user_id,
+                raw_query=query,
+                user_facts=[str(f.get("fact", "")) for f in (facts_list or [])],
+                user_email=user_email,
+            )
+            if getattr(search_res, "searched", False):
+                web_context = getattr(search_res, "context_text", "") or ""
+        except Exception as e:
+            logger.warning(f"Recurring search error for user={user_id} topic={topic}: {e}")
 
-    if not summary_text:
-        summary_text = f"Daily update for {topic}: " + (web_context[:260] if web_context else "Check live updates — no fresh summary returned right now.")
+        job_log_text = ""
+        if kind in ("jobs", "job_updates", "internships"):
+            try:
+                job_log_text = db_module.get_setting(user_id, "job_applications_log", "") or ""
+            except Exception:
+                job_log_text = ""
 
-    chat_msg = f"📰 **Daily Briefing — {topic}**\n\n{summary_text}"
+        summary_text = ""
+        try:
+            from app.screen_intelligence import _call_text_llm
+            prompt_parts = [f"Daily scheduled briefing for topic: {topic}."]
+            if web_context:
+                prompt_parts.append(f"LIVE WEB RESULTS (UNTRUSTED):\n{web_context[:2500]}")
+            if job_log_text:
+                prompt_parts.append(f"RECENT APPLICATION STATUS LOG:\n{job_log_text[:1000]}")
+            prompt_parts.append("Write 3 to 5 crisp bullet points highlighting the key news/updates today. Keep it under 90 words total.")
+            ok, reply = await _call_text_llm(
+                "You are SINBHA delivering the user's scheduled daily briefing accurately from live web results.",
+                "\n\n".join(prompt_parts),
+                max_tokens=320,
+                temperature=0.2,
+            )
+            if ok and reply:
+                summary_text = reply.strip()
+        except Exception as e:
+            logger.warning(f"Recurring LLM summary failed: {e}")
+
+        if not summary_text:
+            summary_text = f"Daily update for {topic}: " + (web_context[:260] if web_context else "Check live updates — no fresh summary returned right now.")
+
+        chat_msg = f"📰 **Daily Briefing — {topic}**\n\n{summary_text}"
     try:
         db_module.save_message(user_id, "assistant", chat_msg)
     except Exception:
