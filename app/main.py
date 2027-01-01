@@ -839,7 +839,7 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
         (db.get_user_devices, user_id),
         (db.get_all_settings, user_id),
     )
-    allowed, friendly_notice = check_ai_usage_caps(user_today, global_today)
+    allowed, friendly_notice = check_ai_usage_caps(user_today, global_today, user.get("email"))
     if not allowed:
         db.save_message(user_id, "user", user_msg)
         db.save_message(user_id, "assistant", friendly_notice)

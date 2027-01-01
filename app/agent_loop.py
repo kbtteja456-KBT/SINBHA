@@ -784,7 +784,7 @@ async def run_agent_loop(
         )
 
     # Check daily spending cap and per-user token limits (Step C2.13 Item 7)
-    allowed, limit_reason = check_spending_and_user_limits(user_id)
+    allowed, limit_reason = check_spending_and_user_limits(user_id, user_email=user_email)
     if not allowed:
         return AgentResult(
             reply=limit_reason,

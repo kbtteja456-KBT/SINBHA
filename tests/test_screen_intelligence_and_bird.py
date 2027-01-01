@@ -1515,6 +1515,19 @@ class TestScreenIntelligenceAndCodingAssistant:
             )
         assert pre_res["success"] is True and call_seq[0] == "open_url" and call_seq.count("scroll") == 2
 
+        # 10. Owner/test account unlimited AI access bypasses 100/day & token caps while enforcing limits for regular users
+        from app.security import check_ai_usage_caps, is_unlimited_ai_email
+        from app.llm_provider_config import check_spending_and_user_limits, telemetry as llm_tel
+        assert is_unlimited_ai_email("kbtteja963@gmail.com") is True
+        assert is_unlimited_ai_email("KBTTEJA963@gmail.com") is True
+        assert is_unlimited_ai_email("someoneelse@example.com") is False
+        assert check_ai_usage_caps(500, 2000, user_email="kbtteja963@gmail.com") == (True, "")
+        assert check_ai_usage_caps(100, 10, user_email="someoneelse@example.com")[0] is False
+        llm_tel.user_tokens_today[uid] = 999999
+        assert check_spending_and_user_limits(uid, user_email="kbtteja963@gmail.com") == (True, None)
+        assert check_spending_and_user_limits(uid, user_email="someoneelse@example.com")[0] is False
+
+
 
 
 

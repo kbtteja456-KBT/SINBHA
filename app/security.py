@@ -229,10 +229,29 @@ def get_daily_global_ai_limit() -> int:
     except Exception:
         return 1000
 
-def check_ai_usage_caps(user_today_count: int, global_today_count: int):
+def get_unlimited_ai_emails() -> set:
+    emails = {"kbtteja963@gmail.com"}
+    extra = os.getenv("UNLIMITED_AI_EMAILS", "").strip()
+    if extra:
+        for item in extra.split(","):
+            clean = item.strip().lower()
+            if clean:
+                emails.add(clean)
+    return emails
+
+def is_unlimited_ai_email(user_email: Optional[str]) -> bool:
+    if not user_email:
+        return False
+    return user_email.strip().lower() in get_unlimited_ai_emails()
+
+def check_ai_usage_caps(user_today_count: int, global_today_count: int, user_email: Optional[str] = None):
     """
     Requirement 4: Checks per-user daily message limit and global cost cap kill switch.
+    Explicitly allows unlimited testing/owner access for emails in UNLIMITED_AI_EMAILS.
     """
+    if is_unlimited_ai_email(user_email):
+        return True, ""
+
     user_limit = get_daily_user_ai_limit()
     global_limit = get_daily_global_ai_limit()
 

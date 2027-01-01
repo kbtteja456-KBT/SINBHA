@@ -205,7 +205,7 @@ DAILY_SPEND_ALERT_RATIO = 0.80  # Alert when 80% of daily cap is reached
 PER_USER_DAILY_TOKEN_LIMIT = int(os.getenv("LLM_PER_USER_DAILY_TOKEN_LIMIT", "150000"))
 
 
-def check_spending_and_user_limits(user_id: int) -> Tuple[bool, Optional[str]]:
+def check_spending_and_user_limits(user_id: int, user_email: Optional[str] = None) -> Tuple[bool, Optional[str]]:
     """
     Step C2.13 Item 7: Deterministic code enforcement of daily spending and user token caps.
     Never lets an LLM hallucinate or guess budget limits.
@@ -215,6 +215,10 @@ def check_spending_and_user_limits(user_id: int) -> Tuple[bool, Optional[str]]:
     # 1. Global Daily Spend Cap (Paid providers)
     if telemetry.spend_today_usd >= GLOBAL_DAILY_SPEND_CAP_USD:
         return False, f"Daily AI service spending cap (${GLOBAL_DAILY_SPEND_CAP_USD:.2f}) reached for today. Resets at midnight UTC."
+
+    from app.security import is_unlimited_ai_email
+    if is_unlimited_ai_email(user_email):
+        return True, None
 
     # 2. Per-User Daily Token Cap
     user_tokens = telemetry.user_tokens_today.get(user_id, 0)
