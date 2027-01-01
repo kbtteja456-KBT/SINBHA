@@ -1396,7 +1396,7 @@ class TestScreenIntelligenceAndCodingAssistant:
             )
         assert res["success"] is True
         assert "OpenAI founded by Sam Altman" in res["message"]
-        assert len(res["step_log"]) == 3
+        assert len(res["step_log"]) == 4 and res["step_log"][0]["action"] == "open_app"
 
         # 3. Financial gate (Buy/Pay) remains STRICTLY gated even when un-gating user-commanded send
         pay_seq = iter([json.dumps({"action": "tap_element", "target": "Buy Now"})])
@@ -1444,6 +1444,70 @@ class TestScreenIntelligenceAndCodingAssistant:
 
         sec_src = Path("electron/command_security.js").read_text(encoding="utf-8")
         assert "'file explorer':" in sec_src
+
+        # 7. Gemini tool schema strips additionalProperties cleanly + _select_relevant_tools excludes inspect_screen on open+scroll goals
+        from app.agent_loop import _call_llm_with_tools
+        captured_payloads = []
+
+        class _FakeGemResp:
+            status_code = 200
+
+            def json(self):
+                return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+
+        async def _cap_post(url, headers=None, json=None):
+            captured_payloads.append(json)
+            return _FakeGemResp()
+
+        gem_client = MagicMock()
+        gem_client.post = AsyncMock(side_effect=_cap_post)
+        sample_tools = default_registry.openai_tools_list()[:2]
+        with patch("app.agent_loop._get_llm_http_client", return_value=gem_client):
+            await _call_llm_with_tools(
+                [{"role": "user", "content": "hi"}],
+                sample_tools,
+                {"provider": "gemini", "model": "gemini-3-flash-preview", "api_key": "gemk", "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"},
+            )
+        assert "additionalProperties" not in captured_payloads[0]["tools"][0]["function"]["parameters"]
+
+        all_names = {t["function"]["name"] for t in default_registry.openai_tools_list()}
+        sel_tools = _select_relevant_tools(all_names, default_registry, "Open whatsapp on my phone, scroll down and read chats", [], [])
+        sel_names = {t["function"]["name"] for t in sel_tools}
+        assert "screen_interact" in sel_names and "inspect_screen" not in sel_names
+
+        # 8. Internal screen_interact server bucket does not exhaust interactive AI/P2P rate limit bucket
+        from app.device_relay import CommandRelayManager
+        relay_mgr = CommandRelayManager()
+        now_t = time.time()
+        for _ in range(40):
+            assert relay_mgr._check_user_rate_limit(f"{uid}:internal", now_t, max_limit=180) is True
+        assert relay_mgr._check_user_rate_limit(f"{uid}:ai", now_t, max_limit=90) is True
+
+        # 9. Pre-launch + scroll anti-loop guard in run_general_screen_task
+        call_seq = []
+
+        async def _pre_dispatch(u, dev, rm, payload, timeout=9.0):
+            call_seq.append(payload.get("action"))
+            if payload.get("action") == "open_url":
+                return {"success": True, "url": payload.get("url")}
+            if payload.get("action") == "dump_tree":
+                return {"success": True, "window_title": "Python - Wikipedia - Google Chrome", "nodes": [], "visible_text": "Python programming language"}
+            if payload.get("action") == "scroll":
+                return {"success": True}
+            return {"success": True}
+
+        scroll_forever = AsyncMock(return_value=json.dumps({"action": "scroll", "direction": "down"}))
+        with patch("app.screen_intelligence._dispatch_device_ui_action", new=AsyncMock(side_effect=_pre_dispatch)), \
+             patch("app.screen_intelligence.call_android_action_model", new=scroll_forever):
+            pre_res = await run_general_screen_task(
+                user_id=uid,
+                goal="Open https://en.wikipedia.org/wiki/Python_(programming_language) on my laptop, scroll down, and summarize",
+                target_device="laptop",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+        assert pre_res["success"] is True and call_seq[0] == "open_url" and call_seq.count("scroll") == 2
+
 
 
 

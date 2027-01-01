@@ -316,7 +316,17 @@ async def _call_llm_with_tools(
     }
 
     if tools_list:
-        payload["tools"] = tools_list
+        if provider == "gemini":
+            clean_tools = []
+            for tl in tools_list:
+                t_copy = json.loads(json.dumps(tl))
+                fn = t_copy.get("function")
+                if isinstance(fn, dict) and isinstance(fn.get("parameters"), dict):
+                    fn["parameters"].pop("additionalProperties", None)
+                clean_tools.append(t_copy)
+            payload["tools"] = clean_tools
+        else:
+            payload["tools"] = tools_list
         payload["tool_choice"] = "auto"
 
     if creds.get("reasoning_effort"):
@@ -522,6 +532,13 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
     for c in full_chain:
         _add_unique(c)
 
+    # Always ensure gemini-3-flash-preview is available for every Gemini key if primary wasn't Groq/Gemini 3
+    for c in full_chain:
+        if (c.get("provider") or "").lower() == "gemini" and not telemetry.is_locked_out("gemini:gemini-3-flash-preview"):
+            g3 = dict(c)
+            g3["model"] = "gemini-3-flash-preview"
+            _add_unique(g3)
+
     # 2. Secondary models on current provider (Groq has separate TPM/TPD per model)
     if provider == "groq":
         for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
@@ -686,6 +703,15 @@ def _select_relevant_tools(
         selected.update(browser_tools)
 
     final_allowed = selected & allowed_tool_names
+    # When user explicitly asks for an interactive multi-action sequence ("open X, scroll/tap/type..."),
+    # do NOT let LLM lazily call inspect_screen on the previous window without running screen_interact.
+    if (
+        "screen_interact" in final_allowed
+        and "inspect_screen" in final_allowed
+        and ("open " in ctx_text or "launch " in ctx_text or "start " in ctx_text)
+        and any(v in ctx_text for v in ("scroll", "tap", "click", "type", "send", "swipe", "volume", "wait"))
+    ):
+        final_allowed.discard("inspect_screen")
     return [t for t in registry.openai_tools_list() if t.get("function", {}).get("name") in final_allowed]
 
 

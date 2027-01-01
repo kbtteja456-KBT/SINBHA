@@ -598,17 +598,17 @@ class CommandRelayManager:
         for cid in expired_ids:
             self.seen_command_ids.pop(cid, None)
 
-    def _check_user_rate_limit(self, user_id: int, now: float, max_limit: int = 30) -> bool:
-        """Sliding window: allows max remote commands per user per 60 seconds (default 30, 120 for diagnostics)."""
+    def _check_user_rate_limit(self, bucket_key: Any, now: float, max_limit: int = 30) -> bool:
+        """Sliding window: allows max remote commands per bucket per 60 seconds."""
         window_start = now - 60.0
-        history = self.user_command_history.get(user_id, [])
+        history = self.user_command_history.get(bucket_key, [])
         # Prune old
         history = [ts for ts in history if ts > window_start]
         if len(history) >= max_limit:
-            self.user_command_history[user_id] = history
+            self.user_command_history[bucket_key] = history
             return False
         history.append(now)
-        self.user_command_history[user_id] = history
+        self.user_command_history[bucket_key] = history
         return True
 
     def register_websocket(self, user_id: int, device_id: str, websocket: WebSocket):
@@ -906,9 +906,16 @@ class CommandRelayManager:
                 "message": f"Command expired ({int(age)}s old > {int(cmd_expiry)}s limit)."
             }
 
-        # 4. Per-user rate limiting check (Rule 8)
-        max_rate = 120 if (sender_id in ("server", "sinbha_server") or cmd_id.startswith("cmd_rel_") or cmd_id.startswith("cmd_test_")) else 30
-        if not self._check_user_rate_limit(user_id, now, max_limit=max_rate):
+        # 4. Per-user rate limiting check (Rule 8): keep internal server UI observations separate from user commands
+        is_internal_loop = sender_id in ("server", "sinbha_server") or cmd_id.startswith("cmd_si_") or cmd_id.startswith("cmd_rel_") or cmd_id.startswith("cmd_test_")
+        is_ai_cmd = cmd_id.startswith("cmd_ai_")
+        if is_internal_loop:
+            rate_bucket, max_rate = f"{user_id}:internal", 180
+        elif is_ai_cmd:
+            rate_bucket, max_rate = f"{user_id}:ai", 90
+        else:
+            rate_bucket, max_rate = user_id, 30
+        if not self._check_user_rate_limit(rate_bucket, now, max_limit=max_rate):
             db.log_audit(
                 user_id,
                 "DEVICE_COMMAND_RELAY",

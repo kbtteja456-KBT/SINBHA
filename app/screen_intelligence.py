@@ -1720,8 +1720,48 @@ async def run_general_screen_task(
     creds = get_llm_credentials("auto")
     platform_mode = "android" if dev_res["is_phone"] else "windows"
 
+    # Pre-launch safe target app or URL BEFORE observing previous window (prevents .env/IDE from blocking step 1)
+    first_clause = (goal or "").strip()
+    for sep in (",", " then ", " and "):
+        pos = first_clause.lower().find(sep)
+        if pos > 0:
+            first_clause = first_clause[:pos].strip()
+            break
+    fc_low = first_clause.lower()
+    prelaunch_payload = None
+    if fc_low.startswith("open http://") or fc_low.startswith("open https://"):
+        url_tok = first_clause[5:].strip().split()[0]
+        if url_tok.startswith(("http://", "https://")):
+            prelaunch_payload = {"action": "open_url", "url": url_tok}
+    elif fc_low.startswith("open "):
+        app_cand = first_clause[5:].strip()
+        for tail in (" on my laptop", " on laptop", " on my phone", " on phone", " on pc", " in chrome", " in edge", " in browser"):
+            if app_cand.lower().endswith(tail):
+                app_cand = app_cand[: -len(tail)].strip()
+        safe_prelaunch_apps = {
+            "whatsapp", "youtube", "chrome", "google chrome", "edge", "microsoft edge",
+            "notepad", "calculator", "calc", "explorer", "file explorer", "chatgpt",
+            "spotify", "instagram", "telegram", "settings", "gmail",
+        }
+        if app_cand.lower() in safe_prelaunch_apps:
+            prelaunch_payload = {"action": "open_app", "package": app_cand.lower()}
+
     latest_verified_snap = None
     try:
+        if prelaunch_payload is not None:
+            invalidate_screen_cache(user_id, dev_res["device_kind"])
+            pre_res = await _dispatch_device_ui_action(user_id, dev_res, relay_manager, prelaunch_payload, timeout=12.0)
+            if pre_res.get("success"):
+                await asyncio.sleep(0.9)
+                step_history.append({
+                    "step": 0,
+                    "action": prelaunch_payload["action"],
+                    "target": prelaunch_payload.get("url") or prelaunch_payload.get("package") or "",
+                    "verified_changed": True,
+                    "verified_msg": "launched target before reading screen",
+                })
+
+        consecutive_scrolls = 0
         for step in range(1, effective_max_steps + 1):
             if is_screen_task_cancelled(user_id, task_tok, db_module):
                 return {
@@ -1820,6 +1860,26 @@ async def run_general_screen_task(
             if remember_note and remember_note not in captured_findings:
                 captured_findings.append(remember_note[:300])
             chosen_target_val = str(chosen.get("target") or chosen.get("text") or chosen.get("package") or chosen.get("url") or "").strip()
+
+            # Hard scroll anti-loop guard: never burn 20 scrolls if content is sparse/unchanged
+            is_scroll_step = act_type in ("scroll", "scroll_forward", "scroll_backward", "scroll_left", "scroll_right")
+            if is_scroll_step:
+                consecutive_scrolls += 1
+                scroll_limit = 5 if any(k in goal_low for k in (" find ", " bottom ", " until ", " search ")) else 2
+                if consecutive_scrolls > scroll_limit:
+                    act_type = "finished"
+                    vis_fb = (struct.get("visible_text") or "").strip()
+                    if not vis_fb and not snap.get("vision_summary"):
+                        cap_fb = await _dispatch_device_ui_action(user_id, dev_res, relay_manager, {"action": "capture_screen"}, timeout=10.0)
+                        if cap_fb.get("success") and cap_fb.get("base64"):
+                            vis_fb = await analyze_screen_with_vision(cap_fb["base64"], goal, struct.get("app_or_window", "")) or ""
+                    chosen["summary"] = (
+                        (vis_fb[:900] if vis_fb else None)
+                        or snap.get("vision_summary")
+                        or f"Scrolled through '{struct['app_or_window']}' on {dev_res['device_name']}."
+                    )
+            else:
+                consecutive_scrolls = 0
 
             # Duplicate-click loop prevention: never click the exact same element repeatedly if page didn't need it
             if (
