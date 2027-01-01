@@ -545,8 +545,24 @@ async function safeLaunchDesktopApp(appNameOrTarget) {
       }
 
       if (mapping.type === 'protocol' || mapping.type === 'url') {
-        await shell.openExternal(mapping.target);
-        return { success: true, app: target, method: mapping.type };
+        try {
+          await shell.openExternal(mapping.target);
+          return { success: true, app: target, method: mapping.type };
+        } catch (protoErr) {
+          const msg = String(protoErr && protoErr.message ? protoErr.message : protoErr);
+          if (mapping.type === 'protocol' && (msg.includes('0x483') || msg.toLowerCase().includes('no application is associated'))) {
+            const cands = (findInstalledApp(target).candidates || []).map((c) => c.displayName || c.name);
+            return {
+              success: false,
+              status: 'not_installed',
+              error: 'not_installed',
+              app: target,
+              candidates: cands.slice(0, 3),
+              message: `Desktop app for '${target}' is not installed on this computer.`
+            };
+          }
+          return { success: false, status: 'failed', error: msg, app: target };
+        }
       }
 
       if (mapping.type === 'binary') {
@@ -2260,7 +2276,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
 [WheelAct]::mouse_event(0x0800, 0, 0, ${delta}, [IntPtr]::Zero)
 @{ success = $true } | ConvertTo-Json -Compress
 `.trim();
-  return runStaticPowershellJson(psScript, 2500).then((r) =>
+  return runStaticPowershellJson(psScript, 4500).then((r) =>
     r.ok ? { success: true, message: `Scrolled ${isUp ? 'up' : 'down'}` } : { success: false, error: r.error || 'SCROLL_FAILED' }
   );
 }
@@ -2496,7 +2512,7 @@ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; pu
 [HWheelAct]::mouse_event(0x01000, 0, 0, ${hDelta}, [IntPtr]::Zero)
 @{ success = $true; direction = "${dir === 'left' ? 'left' : 'right'}" } | ConvertTo-Json -Compress
 `.trim();
-  const r = await runStaticPowershellJson(psScript, 3000);
+  const r = await runStaticPowershellJson(psScript, 4500);
   return r.ok ? { success: true, action: 'swipe', direction: dir, message: `Swiped ${dir} on Windows.` } : { success: false, error: r.error || 'SWIPE_FAILED' };
 }
 

@@ -2005,7 +2005,7 @@ async def run_general_screen_task(
             # 3. ACT
             t_act = time.time()
             invalidate_screen_cache(user_id, dev_res["device_kind"])
-            act_timeout = 12.0 if act_type in ("open_app", "open_url", "set_volume") else 9.0
+            act_timeout = 14.0 if (not dev_res["is_phone"] or act_type in ("open_app", "open_url", "set_volume")) else 10.0
             exec_res = await _dispatch_device_ui_action(user_id, dev_res, relay_manager, chosen, timeout=act_timeout)
             timings["act_ms"] += int((time.time() - t_act) * 1000)
 

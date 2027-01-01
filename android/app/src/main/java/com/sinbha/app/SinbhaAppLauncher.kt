@@ -67,22 +67,25 @@ object SinbhaAppLauncher {
         "claude" to listOf("com.anthropic.claude"),
         "chatgpt" to listOf("com.openai.chatgpt"),
         "files" to listOf(
-            "com.google.android.documentsui",
+            "com.google.android.apps.nbu.files",
             "com.coloros.filemanager",
+            "com.google.android.documentsui",
             "com.oppo.filemanager",
             "com.oneplus.filemanager",
             "com.android.documentsui"
         ),
         "file manager" to listOf(
-            "com.google.android.documentsui",
+            "com.google.android.apps.nbu.files",
             "com.coloros.filemanager",
+            "com.google.android.documentsui",
             "com.oppo.filemanager",
             "com.oneplus.filemanager",
             "com.android.documentsui"
         ),
         "explorer" to listOf(
-            "com.google.android.documentsui",
+            "com.google.android.apps.nbu.files",
             "com.coloros.filemanager",
+            "com.google.android.documentsui",
             "com.oppo.filemanager"
         ),
         "settings" to listOf("com.android.settings"),

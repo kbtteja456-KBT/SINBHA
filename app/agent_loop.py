@@ -201,6 +201,7 @@ def _build_agent_system_prompt(
         "- REAL-TIME SCREEN UNDERSTANDING: When asked ANYTHING about what is currently visible on the user's phone or laptop screen ('Can you see my screen?', 'What are you seeing?', 'What is in Notepad / Chrome / Colab / VS Code?', 'Read that file/page/code', 'Tell me which command/dataset I used', 'Explain this error/problem', 'Why can't you see?'), ALWAYS call inspect_screen(question, target_device, mode, language_style) right away. NEVER say you lack a tool to inspect editors/browsers or ask the user to copy-paste when inspect_screen can capture UI + live screen vision. If inspect_screen reports a blocked .env/password/banking window, explain clearly that sensitive files are blocked for security.\n"
         "- CODING ASSISTANT: When asked to implement, fix, debug-edit, run tests, or solve a coding problem on screen, call coding_assistant(goal, mode, language, wants_submit, target_device). Only set wants_submit=true if user explicitly asks to submit (and when they say solve & submit, submit directly and verify result).\n"
         "- INTERACTIVE SCREEN ACTIONS, MULTI-STEP TASKS & FORMS/JOBS: When asked to act across apps/websites or click, tap, type, write, remove/clear text, scroll to find an item/contact below the fold, swipe, open/close apps, adjust volume (max/high/up/down/mute), wait for AI replies (e.g. ChatGPT), fill forms, search, apply for jobs/internships, or execute a multi-part workflow (even including sending WhatsApp/chat messages when the user directly asked in chat), ALWAYS call screen_interact(goal=<complete multi-step goal>, target_device) (never legacy android_screen_task or screen_task). Never ask confirmation for normal clicking, tapping, scrolling, swiping, volume, typing, or direct user-commanded sends.\n"
+        "- DEVICE APP INVENTORY: When asked what apps are installed on phone or laptop, ALWAYS call list_devices or get_device_status (which return synced installed_apps and installed_apps_count).\n"
         "- DIRECT PHONE CALLS: When asked to call/dial/phone a contact (e.g. 'Call Pranith'), ALWAYS call call_phone(contact) directly without asking confirmation.\n"
         "- DAILY RECURRING BRIEFINGS & DAILY REMINDERS: When asked for daily news, cricket updates, daily job updates, OR a daily repeating reminder every day (e.g. 'daily cricket news at 7pm' or 'remind me daily at 5pm to post reel'), call create_recurring_briefing(topic, time, kind='news'|'jobs'|'reminder', search_query).\n"
         + (f"- CURRENT SOURCE DEVICE: User is texting from '{source_device}'. 'my screen' / unspecified screen requests refer to '{source_device}' unless user explicitly names 'laptop' or 'phone'.\n" if source_device else "")
@@ -404,7 +405,7 @@ async def _call_llm_with_tools(
 
             elif response.status_code == 429:
                 log_llm_reliability("rate_limit", provider, model, attempt=attempt+1, status_code=429, latency_ms=latency_ms)
-                telemetry.record_error("rate_limit")
+                telemetry.record_error("rate_limit", detail=f"{provider}:{model}")
                 err_text = ""
                 try:
                     err_text = response.text.lower()
@@ -443,7 +444,7 @@ async def _call_llm_with_tools(
 
             elif response.status_code == 404:
                 log_llm_reliability("model_not_found", provider, model, attempt=attempt+1, status_code=404, latency_ms=latency_ms)
-                telemetry.record_error("model_not_found")
+                telemetry.record_error("model_not_found", detail=f"{provider}:{model}")
                 telemetry.mark_lockout(f"{provider}:{model}", 3600.0, "model_not_found")
                 return {"success": False, "error": "model_not_found", "status": 404, "provider": provider, "model": model}
 
