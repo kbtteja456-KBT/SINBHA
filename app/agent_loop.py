@@ -507,12 +507,15 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
     primary_key = creds.get("api_key", "")
 
     def _add_unique(cand: dict):
-        ckey = (cand.get("provider", "").lower(), cand.get("model", ""), cand.get("api_key", ""))
+        san = dict(cand)
+        if "gpt-oss" not in (san.get("model") or "").lower():
+            san.pop("reasoning_effort", None)
+        ckey = (san.get("provider", "").lower(), san.get("model", ""), san.get("api_key", ""))
         pkey = (provider, model, primary_key)
         if ckey == pkey:
             return
         if not any((c.get("provider", "").lower(), c.get("model", ""), c.get("api_key", "")) == ckey for c in candidates):
-            candidates.append(cand)
+            candidates.append(san)
 
     # 1. Separate keys & alternate providers first (independent rate limits / 1M+ TPM on Gemini)
     full_chain = build_ordered_provider_chain(active_pref="auto")
@@ -521,7 +524,7 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
 
     # 2. Secondary models on current provider (Groq has separate TPM/TPD per model)
     if provider == "groq":
-        for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+        for sec_model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
             if sec_model != model and not telemetry.is_locked_out(f"groq:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
@@ -961,7 +964,7 @@ async def run_agent_loop(
             if tool_calls_log:
                 for tc in reversed(tool_calls_log):
                     t_name = tc.get("tool")
-                    if t_name in ("open_app", "open_settings", "open_url", "ring_phone", "call_phone", "send_note", "type_text", "press_keys", "create_recurring_briefing", "manage_recurring_briefings"):
+                    if t_name in ("open_app", "open_settings", "open_url", "ring_phone", "call_phone", "send_note", "type_text", "press_keys", "screen_interact", "inspect_screen", "coding_assistant", "screen_task", "android_screen_task", "create_recurring_briefing", "manage_recurring_briefings"):
                         r_data = tc.get("result", {})
                         if isinstance(r_data, dict):
                             status_val = r_data.get("status") or ("succeeded" if r_data.get("success") else "failed")
@@ -1052,7 +1055,7 @@ async def run_agent_loop(
             if tool_calls_log:
                 for tc in reversed(tool_calls_log):
                     t_name = tc.get("tool")
-                    if t_name in ("open_app", "open_settings", "open_url", "ring_phone", "call_phone", "send_note", "type_text", "press_keys", "create_recurring_briefing", "manage_recurring_briefings"):
+                    if t_name in ("open_app", "open_settings", "open_url", "ring_phone", "call_phone", "send_note", "type_text", "press_keys", "screen_interact", "inspect_screen", "coding_assistant", "screen_task", "android_screen_task", "create_recurring_briefing", "manage_recurring_briefings"):
                         r_data = tc.get("result", {})
                         if isinstance(r_data, dict):
                             status_val = r_data.get("status") or ("succeeded" if r_data.get("success") else "failed")

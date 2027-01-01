@@ -1416,4 +1416,34 @@ class TestScreenIntelligenceAndCodingAssistant:
         assert "fun swipe(" in acc_kt and "fun setVolume(" in acc_kt and "fun closeApp(" in acc_kt and "fun clearText(" in acc_kt
         assert "\"volume_control\"" in comp_kt and "\"close_app\"" in comp_kt and "\"swipe\"" in comp_kt
 
+        # 5. Truncated multi-step goal preservation in handle_screen_interact
+        from app.agent_tools import handle_screen_interact
+        captured_goals = []
+
+        async def _capture_goal(*args, **kwargs):
+            captured_goals.append(kwargs.get("goal") or "")
+            return {"success": True, "status": "succeeded", "message": "Done all"}
+
+        full_user_cmd = "Open whatsapp on my phone, scroll down to check chats below, and read what is visible without sending any message"
+        with patch("app.screen_intelligence.run_general_screen_task", new=AsyncMock(side_effect=_capture_goal)):
+            hi_res = await handle_screen_interact(
+                uid,
+                {"goal": "open WhatsApp", "target_device": "phone"},
+                {"db": db, "relay_manager": mock_relay, "user_message": full_user_cmd},
+            )
+        assert hi_res["success"] is True and captured_goals[0] == full_user_cmd
+
+        # 6. _get_fallback_candidates strips reasoning_effort on non-gpt-oss models + fast screen read path + File Explorer target
+        from app.agent_loop import _get_fallback_candidates
+        cands = _get_fallback_candidates({"provider": "gemini", "model": "gemini-2.0-flash", "api_key": "gk", "reasoning_effort": "low"})
+        assert all("reasoning_effort" not in c for c in cands if "gpt-oss" not in (c.get("model") or ""))
+
+        with patch("app.screen_intelligence.inspect_and_explain_screen", new=AsyncMock(return_value={"success": True, "target_device": "Realme RMX3762", "message": "Python Wiki"})):
+            rd_fast = await try_fast_local_command(uid, "Read and explain what is on my phone screen now", mock_relay, db_module=db)
+        assert rd_fast is not None and rd_fast["action_receipt"]["route"] == "fast_local_inspect"
+
+        sec_src = Path("electron/command_security.js").read_text(encoding="utf-8")
+        assert "'file explorer':" in sec_src
+
+
 

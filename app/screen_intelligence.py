@@ -2052,9 +2052,53 @@ async def try_fast_local_command(
     """
     raw = (user_message or "").strip()
     is_direct_url_open = raw.lower().startswith("open http://") or raw.lower().startswith("open https://")
-    if not raw or (len(raw) > 80 and not (is_direct_url_open and len(raw) <= 260)):
+    if not raw or (len(raw) > 85 and not (is_direct_url_open and len(raw) <= 260)):
         return None
     clean = " ".join(raw.lower().replace(".", "").replace("!", "").replace("?", "").split())
+
+    target_hint_early = _detect_target_hint_from_text(clean)
+    # Fast-path standalone screen inspection / explanation (zero outer agent_loop round-trip, ~2.5s via Gemini/tree!)
+    screen_read_phrases = {
+        "what is on my screen", "what is on my screen right now", "what is on my screen now",
+        "what is on my phone screen", "what is on my phone screen right now", "what is on my phone screen now",
+        "what is on my laptop screen", "what is on my laptop screen right now", "what is on my laptop screen now",
+        "what are you seeing", "what are you seeing now", "what are you seeing right now",
+        "read the screen", "read my screen", "read this screen",
+        "explain this screen", "explain my screen", "explain what is on my screen",
+        "read and explain what is on my phone screen now", "read and explain what is on my laptop screen now",
+        "read and explain what is on my screen now", "read and explain this screen",
+    }
+    stripped_read = clean
+    for r_suf in (" on my phone", " on phone", " on my laptop", " on laptop", " on pc"):
+        if stripped_read.endswith(r_suf):
+            stripped_read = stripped_read[: -len(r_suf)].strip()
+            break
+    if clean in screen_read_phrases or stripped_read in screen_read_phrases:
+        t_rd = time.time()
+        rd_res = await inspect_and_explain_screen(
+            user_id=user_id,
+            question=raw,
+            target_device=target_hint_early,
+            relay_manager=relay_manager,
+            db_module=db_module,
+            source_device=source_device,
+            source_device_id=source_device_id,
+        )
+        if rd_res.get("success"):
+            elapsed_rd = int((time.time() - t_rd) * 1000)
+            return {
+                "reply": rd_res.get("message") or "",
+                "fast_path": True,
+                "action_receipt": {
+                    "status": "succeeded",
+                    "device": rd_res.get("target_device") or (target_hint_early or "device"),
+                    "route": "fast_local_inspect",
+                    "evidence": (rd_res.get("message") or "")[:180],
+                    "tool": "inspect_screen",
+                    "elapsed_ms": elapsed_rd,
+                },
+                "trace": {"fast_path": True, "elapsed_ms": elapsed_rd},
+            }
 
     # Preserve exact case/punctuation URL for direct `open https://... [on my phone/laptop]` fast-path
     if is_direct_url_open:

@@ -1897,7 +1897,16 @@ async def handle_screen_interact(user_id: int, args: dict, ctx: dict) -> dict:
     respects explicit user submit commands while keeping financial/destructive/CAPTCHA gates strict.
     """
     from app.screen_intelligence import run_general_screen_task
-    goal = sanitize_text_arg(args.get("goal", ""), 500)
+    goal = sanitize_text_arg(args.get("goal", ""), 800)
+    orig_msg = sanitize_text_arg(ctx.get("user_message", ""), 800)
+    if orig_msg:
+        orig_low = f" {orig_msg.lower()} "
+        is_orig_multi = (
+            any(sep in orig_low for sep in (" and ", " then ", ","))
+            and len(orig_msg) > 45
+        )
+        if is_orig_multi and (not goal or len(goal) < int(len(orig_msg) * 0.58)):
+            goal = orig_msg
     if not goal:
         return {"success": False, "error": "Goal description cannot be empty."}
     target_device = args.get("target_device", "auto")

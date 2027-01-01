@@ -25,6 +25,7 @@ const ALLOWED_APP_TARGETS = {
   'calculator': { type: 'binary', binary: 'calc.exe', args: [], expected: ['CalculatorApp.exe', 'Calculator.exe', 'calc.exe'] },
   'calc': { type: 'binary', binary: 'calc.exe', args: [], expected: ['CalculatorApp.exe', 'Calculator.exe', 'calc.exe'] },
   'explorer': { type: 'binary', binary: 'explorer.exe', args: [], expected: ['explorer.exe'] },
+  'file explorer': { type: 'binary', binary: 'explorer.exe', args: [], expected: ['explorer.exe'] },
   'files': { type: 'binary', binary: 'explorer.exe', args: [], expected: ['explorer.exe'] },
   'file manager': { type: 'binary', binary: 'explorer.exe', args: [], expected: ['explorer.exe'] },
   'terminal': { type: 'binary', binary: 'wt.exe', args: [], expected: ['WindowsTerminal.exe', 'wt.exe'] },
