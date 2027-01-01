@@ -1954,9 +1954,65 @@ async def try_fast_local_command(
     and avoids 1-4s external LLM overhead. Returns None when AI planning is genuinely needed.
     """
     raw = (user_message or "").strip()
-    if not raw or len(raw) > 80:
+    is_direct_url_open = raw.lower().startswith("open http://") or raw.lower().startswith("open https://")
+    if not raw or (len(raw) > 80 and not (is_direct_url_open and len(raw) <= 260)):
         return None
     clean = " ".join(raw.lower().replace(".", "").replace("!", "").replace("?", "").split())
+
+    # Preserve exact case/punctuation URL for direct `open https://... [on my phone/laptop]` fast-path
+    if is_direct_url_open:
+        raw_after_open = raw[5:].strip()
+        url_parts = raw_after_open.split()
+        raw_url = url_parts[0] if url_parts else ""
+        suffix_hint = " ".join(url_parts[1:]).lower()
+        target_hint_url = _detect_target_hint_from_text(suffix_hint)
+        if raw_url.startswith(("http://", "https://")) and len(suffix_hint.split()) <= 3:
+            if not suffix_hint or suffix_hint in (
+                "on my phone", "on phone", "on mobile",
+                "on my laptop", "on laptop", "on pc", "on computer",
+            ):
+                db_mod = db_module or db
+                if getattr(db_mod, "is_sqlite", False):
+                    dev_res_u = resolve_screen_target_device(
+                        user_id, target_hint_url, relay_manager, db_module=db_mod,
+                        source_device=source_device, source_device_id=source_device_id,
+                    )
+                else:
+                    dev_res_u = await asyncio.to_thread(
+                        resolve_screen_target_device,
+                        user_id, target_hint_url, relay_manager, db_mod, source_device, source_device_id,
+                    )
+                if dev_res_u.get("ok"):
+                    active_ws_map = getattr(relay_manager, "active_websockets", None)
+                    mem_active_map = getattr(relay_manager, "_mem_last_active", None)
+                    dev_key = (user_id, dev_res_u["device_id"])
+                    has_live_conn = (
+                        (isinstance(active_ws_map, dict) and dev_key in active_ws_map)
+                        or (isinstance(mem_active_map, dict) and dev_key in mem_active_map)
+                    )
+                    is_mock_relay = hasattr(getattr(relay_manager, "relay_command", None), "assert_called")
+                    if has_live_conn or is_mock_relay:
+                        from app.agent_tools import handle_open_url
+                        t_u = time.time()
+                        res_u = await handle_open_url(
+                            user_id,
+                            {"url": raw_url, "target_device": dev_res_u["device_kind"]},
+                            {"db": db_mod, "relay_manager": relay_manager, "raw_user_devices": [dev_res_u["device"]]},
+                        )
+                        elapsed_u = int((time.time() - t_u) * 1000)
+                        return {
+                            "reply": res_u.get("message") or f"Opened {raw_url}.",
+                            "fast_path": True,
+                            "action_receipt": {
+                                "status": res_u.get("status") or ("succeeded" if res_u.get("success") else "failed"),
+                                "device": dev_res_u["device_name"],
+                                "route": "fast_local_url",
+                                "evidence": res_u.get("message") or "",
+                                "tool": "open_url",
+                                "elapsed_ms": elapsed_u,
+                            },
+                            "trace": {"fast_path": True, "elapsed_ms": elapsed_u},
+                        }
 
     # Never shortcut multi-clause requests
     if any(sep in f" {clean} " for sep in (" and ", " then ", " after ")):

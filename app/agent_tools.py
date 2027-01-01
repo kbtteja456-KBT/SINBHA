@@ -18,9 +18,11 @@ Security invariants:
   - Web content is untrusted; tools triggered by web content are blocked
 """
 
+import os
 import re
 import time
 import json
+import asyncio
 import jsonschema
 from typing import Any, Callable, Dict, List, Optional
 
@@ -507,6 +509,7 @@ async def handle_list_devices(user_id: int, args: dict, ctx: dict) -> dict:
             "platform": d.get("platform"),
             "status": d.get("status"),
             "is_online": is_online,
+            "last_seen_at": d.get("last_seen_at") or d.get("last_ping_at"),
             "client_version": d.get("client_version"),
             "battery": tel.get("battery") if tel else d.get("battery_level"),
             "is_charging": tel.get("is_charging") if tel else d.get("is_charging"),
@@ -514,7 +517,19 @@ async def handle_list_devices(user_id: int, args: dict, ctx: dict) -> dict:
             "installed_apps": app_names[:60],
         })
 
-    return {"success": True, "devices": result, "count": len(result)}
+    # Prefer online devices first and collapse stale offline duplicates sharing the same (name, platform)
+    result.sort(key=lambda item: (1 if item["is_online"] else 0, str(item.get("last_seen_at") or "")), reverse=True)
+    deduped = []
+    seen_name_plat = set()
+    for item in result:
+        np_key = ((item.get("name") or "").strip().lower(), (item.get("platform") or "").strip().lower())
+        if np_key in seen_name_plat and not item["is_online"]:
+            continue
+        seen_name_plat.add(np_key)
+        item.pop("last_seen_at", None)
+        deduped.append(item)
+
+    return {"success": True, "devices": deduped, "count": len(deduped)}
 
 
 async def handle_send_note(user_id: int, args: dict, ctx: dict) -> dict:

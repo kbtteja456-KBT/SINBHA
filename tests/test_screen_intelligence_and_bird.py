@@ -1310,13 +1310,39 @@ class TestScreenIntelligenceAndCodingAssistant:
         assert ok2 is True and txt2 == "Recovered on 6th"
         assert len(attempt_models) == 6
 
-        # 4. try_fast_local_command maps "open file explorer on my laptop"
-        mock_relay.active_websockets = {(uid, "win_laptop_1"): MagicMock()}
+        # 4. try_fast_local_command maps "open file explorer on my laptop" and direct "open https://..." URLs
+        mock_relay.active_websockets = {(uid, "win_laptop_1"): MagicMock(), (uid, "android_phone_1"): MagicMock()}
         fast_res = await try_fast_local_command(uid, "Open file explorer on my laptop", mock_relay, db_module=db)
         assert fast_res is not None
         assert fast_res["action_receipt"]["status"] == "succeeded"
 
-        # 5. Desktop WinFast AttachThreadInput + BringWindowToTop contract
+        mock_relay.relay_command.reset_mock()
+        fast_url = await try_fast_local_command(
+            uid,
+            "Open https://en.wikipedia.org/wiki/Python_(programming_language) on my phone",
+            mock_relay,
+            db_module=db,
+        )
+        assert fast_url is not None
+        assert fast_url["action_receipt"]["tool"] == "open_url"
+        assert fast_url["action_receipt"]["status"] == "succeeded"
+
+        # 5. handle_list_devices collapses stale offline duplicate (name, platform) when online exists
+        mock_db.get_user_devices.return_value = [
+            {"device_id": "old_1", "name": "Realme RMX3762", "platform": "android", "status": "trusted", "last_seen_at": "2026-12-20T00:00:00Z"},
+            {"device_id": "android_phone_1", "name": "Realme RMX3762", "platform": "android", "status": "trusted", "last_seen_at": "2027-01-01T12:00:00Z"},
+        ]
+        mock_relay.is_device_connected.side_effect = lambda u, did: did == "android_phone_1"
+        dedup_res = await handle_list_devices(uid, {}, {"db": mock_db, "relay_manager": mock_relay})
+        assert dedup_res["count"] == 1
+        assert dedup_res["devices"][0]["device_id"] == "android_phone_1"
+
+        # 6. run_agent_loop fallback_candidates cleanly falls back to Gemini without NameError when Groq is locked out
+        from app.agent_loop import _get_fallback_candidates
+        cands = _get_fallback_candidates({"provider": "groq", "model": "openai/gpt-oss-20b", "api_key": "gk"})
+        assert isinstance(cands, list) and len(cands) >= 1
+
+        # 7. Desktop WinFast AttachThreadInput + BringWindowToTop contract
         sec = Path("electron/command_security.js").read_text(encoding="utf-8")
         assert "AttachThreadInput" in sec and "BringWindowToTop" in sec
 
