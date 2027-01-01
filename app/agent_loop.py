@@ -197,7 +197,7 @@ def _build_agent_system_prompt(
         "TOOLS & SAFETY RULES:\n"
         "- Call tools whenever the user asks an action; you can call multiple tools in one turn. Always reply in clean plain text without markdown asterisks (*, **), hash headers (#), or unnecessary filler.\n"
         "- REMINDERS/ALARMS/TASKS (English, Telugu, Hinglish, etc.): ALWAYS call create_task(title, due_date). Extract a clean concise title (or 'Reminder' if no specific action given) and ALWAYS fill due_date (e.g. 'in 1 minute' for 'after 1min'). Never only reply in text without calling create_task.\n"
-        "- OPENING APPS: When asked only to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device). If user asks to open a browser/Chrome and search for something (e.g. 'Open Chrome on my laptop and search for python tutorial'), open a Google search URL via open_url(url='https://www.google.com/search?q=...', target_device=...) (or open_app then screen_interact) so both steps actually complete.\n"
+        "- OPENING APPS: When asked ONLY to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device). When asked to open an app AND also tap, click, type, scroll, interact, or read results inside it (e.g. 'Open calculator and tap 7 + 5 =' or 'Open youtube, scroll down, and tell me what you see'), call ONLY screen_interact(goal=..., target_device=...) directly — NEVER call open_app first because screen_interact launches the app automatically. If user asks to open a browser/Chrome and search for something, open a Google search URL via open_url(url='https://www.google.com/search?q=...', target_device=...) (or call screen_interact) so both steps complete.\n"
         "- REAL-TIME SCREEN UNDERSTANDING: When asked ANYTHING about what is currently visible on the user's phone or laptop screen ('Can you see my screen?', 'What are you seeing?', 'What is in Notepad / Chrome / Colab / VS Code?', 'Read that file/page/code', 'Tell me which command/dataset I used', 'Explain this error/problem', 'Why can't you see?'), ALWAYS call inspect_screen(question, target_device, mode, language_style) right away. NEVER say you lack a tool to inspect editors/browsers or ask the user to copy-paste when inspect_screen can capture UI + live screen vision. If inspect_screen reports a blocked .env/password/banking window, explain clearly that sensitive files are blocked for security.\n"
         "- CODING ASSISTANT: When asked to implement, fix, debug-edit, run tests, or solve a coding problem on screen, call coding_assistant(goal, mode, language, wants_submit, target_device). Only set wants_submit=true if user explicitly asks to submit (and when they say solve & submit, submit directly and verify result).\n"
         "- INTERACTIVE SCREEN ACTIONS, MULTI-STEP TASKS & FORMS/JOBS: When asked to act across apps/websites or click, tap, type, write, remove/clear text, scroll to find an item/contact below the fold, swipe, open/close apps, adjust volume (max/high/up/down/mute), wait for AI replies (e.g. ChatGPT), fill forms, search, apply for jobs/internships, or execute a multi-part workflow (even including sending WhatsApp/chat messages when the user directly asked in chat), ALWAYS call screen_interact(goal=<complete multi-step goal>, target_device) (never legacy android_screen_task or screen_task). Never ask confirmation for normal clicking, tapping, scrolling, swiping, volume, typing, or direct user-commanded sends.\n"
@@ -568,11 +568,20 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
                 fb["model"] = sec_model
                 _add_unique(fb)
     elif provider == "openrouter":
-        for sec_model in ("google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct"):
+        for sec_model in ("google/gemini-2.5-flash-lite", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"):
             if sec_model != model and not telemetry.is_locked_out(f"openrouter:{sec_model}"):
                 fb = dict(creds)
                 fb["model"] = sec_model
                 _add_unique(fb)
+
+    # Ensure OpenRouter alternates are always reachable after primary/chain keys fail
+    for c in full_chain:
+        if (c.get("provider") or "").lower() == "openrouter":
+            for sec_or in ("google/gemini-2.5-flash-lite", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"):
+                if not telemetry.is_locked_out(f"openrouter:{sec_or}"):
+                    fb_or = dict(c)
+                    fb_or["model"] = sec_or
+                    _add_unique(fb_or)
 
     return candidates
 
@@ -1335,8 +1344,7 @@ async def run_agent_loop(
                 "create_recurring_briefing", "manage_recurring_briefings",
             )
             if (
-                step == 0
-                and len(tool_calls) == 1
+                len(tool_calls) == 1
                 and not untrusted_content_read
                 and tool_name in fast_terminal_tools
                 and isinstance(result, dict)
@@ -1347,7 +1355,10 @@ async def run_agent_loop(
                 )
                 and (
                     tool_name in ("screen_interact", "inspect_screen", "coding_assistant")
-                    or not any(sep in (user_message or "").lower() for sep in (" and ", " then ", " after "))
+                    or (
+                        step == 0
+                        and not any(sep in (user_message or "").lower() for sep in (" and ", " then ", " after "))
+                    )
                 )
             ):
                 status_val = result.get("status") or ("succeeded" if result.get("success") else "failed")

@@ -576,7 +576,7 @@ class SinbhaAccessibilityService : AccessibilityService() {
         val targetHintLower = targetField?.trim()?.lowercase() ?: ""
         val targetAsksUrlBar = targetHintLower.contains("url") || targetHintLower.contains("address") || targetHintLower.contains("omnibox")
         if (targetHintLower.isNotBlank()) {
-            val matched = findMatchingNode(rootNode, targetHintLower)
+            val matched = findBestMatchingNode(rootNode, targetHintLower)
             if (matched != null) {
                 val matchedId = (matched.viewIdResourceName ?: "").lowercase()
                 val matchedIsUrlBar = matchedId.contains("url_bar") || matchedId.contains("omnibox") || matchedId.contains("location_bar")

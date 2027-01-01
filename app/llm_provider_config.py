@@ -80,7 +80,8 @@ DEFAULT_MODELS = {
         {"id": "gemini-2.5-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
     ],
     "openrouter": [
-        {"id": "google/gemini-2.5-flash", "supports_tools": True, "tpm": 500000, "tpd": 1000000, "cost_in": 0.15, "cost_out": 0.60},
+        {"id": "google/gemini-2.5-flash-lite", "supports_tools": True, "tpm": 500000, "tpd": 1000000, "cost_in": 0.10, "cost_out": 0.40},
+        {"id": "openai/gpt-4o-mini", "supports_tools": True, "tpm": 500000, "tpd": 1000000, "cost_in": 0.15, "cost_out": 0.60},
         {"id": "meta-llama/llama-3.3-70b-instruct", "supports_tools": True, "tpm": 500000, "tpd": 1000000, "cost_in": 0.40, "cost_out": 0.40},
     ],
     "dev_local": [
@@ -421,7 +422,12 @@ def build_ordered_provider_chain(
 
     # 4. OpenRouter Pool (round-robin healthy OpenRouter keys)
     if openrouter_keys and "openrouter" not in disabled_set and not telemetry.is_locked_out("openrouter"):
-        openrouter_model = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash").strip()
+        openrouter_model = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite").strip()
+        if openrouter_model == "google/gemini-2.5-flash" or telemetry.is_locked_out(f"openrouter:{openrouter_model}"):
+            for alt_or in ("google/gemini-2.5-flash-lite", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"):
+                if not telemetry.is_locked_out(f"openrouter:{alt_or}"):
+                    openrouter_model = alt_or
+                    break
         for or_key in _rotate_healthy_keys("openrouter", openrouter_keys):
             chain.append({
                 "provider": "openrouter",

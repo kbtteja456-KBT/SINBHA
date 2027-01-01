@@ -508,8 +508,9 @@ async def analyze_screen_with_vision(
                 if cand["model"] != "gemini-2.0-flash":
                     vision_cands.append({**cand, "model": "gemini-2.0-flash"})
             elif prov == "openrouter":
-                cand["model"] = "google/gemini-2.5-flash"
+                cand["model"] = "google/gemini-2.5-flash-lite"
                 vision_cands.append(cand)
+                vision_cands.append({**cand, "model": "openai/gpt-4o-mini"})
             elif prov == "groq":
                 cand["model"] = "meta-llama/llama-4-scout-17b-16e-instruct"
                 vision_cands.append(cand)
@@ -619,8 +620,9 @@ async def call_vision_action_model(
                     cand["model"] = "gemini-2.5-flash"
                 vision_cands.append(cand)
             elif prov == "openrouter":
-                cand["model"] = "google/gemini-2.5-flash"
+                cand["model"] = "google/gemini-2.5-flash-lite"
                 vision_cands.append(cand)
+                vision_cands.append({**cand, "model": "openai/gpt-4o-mini"})
             elif prov == "groq":
                 cand["model"] = "meta-llama/llama-4-scout-17b-16e-instruct"
                 vision_cands.append(cand)

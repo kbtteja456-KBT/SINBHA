@@ -276,14 +276,14 @@ async def call_vision_model(
     import httpx
 
     provider = creds.get("provider", "groq").lower()
-    model = creds.get("model", "google/gemini-2.5-flash")
+    model = creds.get("model", "google/gemini-2.5-flash-lite")
 
     # Select vision-capable model if current model is text-only
     if "vision" not in model.lower() and "gemini" not in model.lower() and "gpt-4" not in model.lower():
         if provider == "groq":
             model = "llama-3.2-11b-vision-preview"
         else:
-            model = "google/gemini-2.5-flash"
+            model = "google/gemini-2.5-flash-lite"
 
     headers = {
         "Authorization": f"Bearer {creds['api_key']}",

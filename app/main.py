@@ -3312,7 +3312,7 @@ async def info_endpoint(request: Request):
     """Provides general host information and session state."""
     port = int(os.environ.get("PORT", 8080))
     creds = get_llm_credentials()
-    model = creds["model"] if creds else os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash")
+    model = creds["model"] if creds else os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
     user = await get_current_user_optional(request)
     is_stopped = db.get_emergency_stopped(user["id"]) if user else False
 

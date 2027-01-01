@@ -333,6 +333,15 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             g3["model"] = "gemini-3-flash-preview"
             _push(g3)
 
+    # Ensure OpenRouter valid models are also queued if primary/Groq keys are rate-limited
+    for c in chain:
+        if (c.get("provider") or "").lower() == "openrouter":
+            for alt_or in ("google/gemini-2.5-flash-lite", "openai/gpt-4o-mini", "meta-llama/llama-3.3-70b-instruct"):
+                if not telemetry.is_locked_out(f"openrouter:{alt_or}"):
+                    or_c = dict(c)
+                    or_c["model"] = alt_or
+                    _push(or_c)
+
     if len(prompt_text or "") > 1200 and ordered:
         gem_c = [c for c in ordered if (c.get("provider") or "").lower() == "gemini"]
         oth_c = [c for c in ordered if (c.get("provider") or "").lower() != "gemini"]
@@ -404,9 +413,11 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
 
     client = _get_llm_http_client()
     last_err = "unknown"
-    for cand in ordered[:8]:
+    for cand in ordered:
         provider = cand.get("provider", "groq").lower()
         api_key = cand.get("api_key", "")
+        if telemetry.is_key_locked_out(api_key) or telemetry.is_locked_out(f"{provider}:{cand.get('model', '')}"):
+            continue
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -435,13 +446,24 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
                 data = resp.json()
                 content = (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
                 if content:
+                    usage = data.get("usage", {})
+                    telemetry.record_usage(
+                        provider,
+                        cand.get("model", ""),
+                        0,
+                        usage.get("prompt_tokens", max(1, len(prompt_text) // 4)),
+                        usage.get("completion_tokens", max(1, len(content) // 4)),
+                    )
                     return content
                 last_err = "empty_response"
             elif resp.status_code == 429:
-                telemetry.mark_key_lockout(api_key, 45.0, "rate_limit")
+                is_daily = "tokens per day" in resp.text.lower() or "tpd" in resp.text.lower()
+                telemetry.mark_key_lockout(api_key, 300.0 if is_daily else 45.0, "daily_rate_limit" if is_daily else "rate_limit")
+                telemetry.record_error("rate_limit", detail=f"{provider}:{cand.get('model', '')}")
                 last_err = "HTTP 429"
             elif resp.status_code == 404:
                 telemetry.mark_lockout(f"{provider}:{cand.get('model', '')}", 3600.0, "model_not_found")
+                telemetry.record_error("model_not_found", detail=f"{provider}:{cand.get('model', '')}")
                 last_err = "HTTP 404"
             else:
                 last_err = f"HTTP {resp.status_code}"
