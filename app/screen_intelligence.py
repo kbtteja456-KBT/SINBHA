@@ -504,8 +504,8 @@ async def analyze_screen_with_vision(
             cand = dict(c)
             if prov == "gemini":
                 if "gemini" not in model.lower():
-                    cand["model"] = "gemini-3-flash-preview"
-                for g_vis in (cand["model"], "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+                    cand["model"] = "gemini-3.5-flash"
+                for g_vis in (cand["model"], "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview"):
                     if not telemetry.is_locked_out(f"gemini:{g_vis}"):
                         vision_cands.append({**cand, "model": g_vis})
             elif prov == "openrouter":
@@ -619,8 +619,8 @@ async def call_vision_action_model(
             cand = dict(c)
             if prov == "gemini":
                 if "gemini" not in (cand.get("model") or "").lower():
-                    cand["model"] = "gemini-3-flash-preview"
-                for g_vis in (cand["model"], "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash"):
+                    cand["model"] = "gemini-3.5-flash"
+                for g_vis in (cand["model"], "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview"):
                     if not telemetry.is_locked_out(f"gemini:{g_vis}"):
                         vision_cands.append({**cand, "model": g_vis})
             elif prov == "openrouter":
@@ -909,7 +909,7 @@ async def _call_text_llm(system_prompt: str, user_prompt: str, max_tokens: int =
         _add_txt_cand(c)
         prov_c = (c.get("provider") or "").lower()
         if prov_c == "gemini":
-            for sec_g in ("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"):
+            for sec_g in ("gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview"):
                 _add_txt_cand({**c, "model": sec_g})
         elif prov_c == "groq":
             for sec_q in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3-32b"):
@@ -927,7 +927,7 @@ async def _call_text_llm(system_prompt: str, user_prompt: str, max_tokens: int =
 
     client = _get_llm_http_client()
     last_err = "unknown"
-    for cand in ordered_chain:
+    for cand in ordered_chain[:6]:
         prov = (cand.get("provider") or "groq").lower()
         api_key = cand.get("api_key", "")
         mdl_name = cand.get("model", "openai/gpt-oss-20b")
@@ -1862,7 +1862,24 @@ async def run_general_screen_task(
                 })
 
         consecutive_scrolls = 0
+        unchanged_streak = 0
+        wall_timeout_seconds = 38.0
         for step in range(1, effective_max_steps + 1):
+            if (time.time() - t0) > wall_timeout_seconds:
+                timings["total_ms"] = int((time.time() - t0) * 1000)
+                return {
+                    "success": len(step_history) > 0,
+                    "status": "timed_out" if not step_history else "partial_timeout",
+                    "target_device": dev_res["device_name"],
+                    "device_kind": dev_res["device_kind"],
+                    "step_log": step_history,
+                    "captured_findings": captured_findings,
+                    "latency": timings,
+                    "message": (
+                        f"Completed {len(step_history)} step(s) on {dev_res['device_name']} before hitting the {int(wall_timeout_seconds)}s response budget."
+                        + (f" Findings: {' | '.join(captured_findings)}" if captured_findings else "")
+                    ),
+                }
             if is_screen_task_cancelled(user_id, task_tok, db_module):
                 return {
                     "success": False,
@@ -2223,6 +2240,21 @@ async def run_general_screen_task(
             after_url = after_struct.get("url", "")
             changed = (after_sig != before_sig) or (after_app.lower() != struct["app_or_window"].lower())
             ver_msg = "screen updated" if changed else "unchanged screen state"
+            if changed:
+                unchanged_streak = 0
+            else:
+                unchanged_streak += 1
+            if unchanged_streak >= 3:
+                timings["total_ms"] = int((time.time() - t0) * 1000)
+                return {
+                    "success": False,
+                    "status": "stuck_no_change",
+                    "target_device": dev_res["device_name"],
+                    "device_kind": dev_res["device_kind"],
+                    "step_log": step_history + [{"step": step, "action": act_type, "target": chosen.get("target") or "", "verified_changed": False, "verified_msg": ver_msg}],
+                    "latency": timings,
+                    "message": f"Stopped after {act_type} produced no visible change 3 times in a row on {dev_res['device_name']} ({after_app}).",
+                }
 
             step_history.append({
                 "step": step,

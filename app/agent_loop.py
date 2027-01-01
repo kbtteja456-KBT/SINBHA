@@ -546,10 +546,10 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
         if not telemetry.is_key_model_locked_out(c.get("api_key", ""), c.get("model", "")):
             _add_unique(c)
 
-    # Always ensure healthy Gemini Flash alternates are available when earlier Gemini model is preview/retired
+    # Always ensure healthy Gemini Flash alternates are available (gemini-3.5-flash first after preview)
     for c in full_chain:
         if (c.get("provider") or "").lower() == "gemini":
-            for sec_g in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+            for sec_g in ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.8-flash"):
                 if not telemetry.is_locked_out(f"gemini:{sec_g}") and not telemetry.is_key_model_locked_out(c.get("api_key", ""), sec_g):
                     g_alt = dict(c)
                     g_alt["model"] = sec_g
@@ -572,7 +572,7 @@ def _get_fallback_candidates(creds: dict) -> List[dict]:
                         _add_unique(fb)
     elif provider == "gemini":
         gem_env = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
-        for sec_model in (gem_env, "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"):
+        for sec_model in (gem_env, "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview"):
             if sec_model and sec_model != model and not telemetry.is_locked_out(f"gemini:{sec_model}") and not telemetry.is_key_model_locked_out(primary_key, sec_model):
                 fb = dict(creds)
                 fb["model"] = sec_model
@@ -943,11 +943,12 @@ async def run_agent_loop(
         # Call LLM
         llm_result = await _call_llm_with_tools(messages, current_tools, call_creds)
 
-        # Step C2.7 Item 5: If LLM returns an empty or failed answer, retry automatically with second model/provider
+        # Step C2.7 Item 5: If LLM returns an empty or failed answer, retry across up to 6 healthy fallbacks cleanly without hanging
         if not llm_result["success"]:
-            for idx, fallback_creds in enumerate(fallback_candidates):
+            limited_fallbacks = fallback_candidates[:6]
+            for idx, fallback_creds in enumerate(limited_fallbacks):
                 logger.info(f"LLM call failed with {llm_result.get('error')}; retrying with fallback {fallback_creds.get('provider')}/{fallback_creds.get('model')}")
-                has_more = idx < (len(fallback_candidates) - 1)
+                has_more = idx < (len(limited_fallbacks) - 1)
                 fb_call_creds = {**fallback_creds, "_fast_failover": True} if has_more else fallback_creds
                 if current_tools is None:
                     fb_call_creds = {**fb_call_creds, "_synth_max_tokens": 240}

@@ -764,6 +764,12 @@ async function safeTypeInput(payload) {
 
   // Focus intended non-SINBHA target window once before typing so text lands across any open app/editor
   let fgTitle = (payload && typeof payload === 'object' && payload.foregroundTitleHint) ? String(payload.foregroundTitleHint).trim() : '';
+  if (!fgTitle && targetHint) {
+    const appFocus = await callResidentWinWorker({ op: 'focus_app', hint: targetHint }, 2500);
+    if (appFocus && appFocus.ok && appFocus.data && appFocus.data.found && appFocus.data.title) {
+      fgTitle = String(appFocus.data.title).trim();
+    }
+  }
   if (!fgTitle) {
     fgTitle = await focusTargetDesktopWindow();
   }
@@ -786,13 +792,20 @@ async function safeTypeInput(payload) {
         const aid = String(n.automation_id || '').toLowerCase();
         return nm.includes('address and search bar') || nm.includes('search or enter address') || aid.includes('omnibox') || aid.includes('url_bar');
       };
+      const isInputNode = (n) => {
+        const r = String(n.role || '').toLowerCase();
+        return r === 'document' || r === 'edit' || r === 'combobox';
+      };
       const nonPwd = tree.nodes.filter((n) => !n.is_password && n.bounds && n.bounds.center_x > 0 && n.bounds.center_y > 0);
-      let match = nonPwd.find((n) => String(n.name || '').toLowerCase().includes(lowT) && !isBrowserBar(n));
-      if (!match) {
-        match = nonPwd.find((n) => String(n.name || '').toLowerCase().includes(lowT));
-      }
+      let match = nonPwd.find((n) => isInputNode(n) && String(n.name || '').toLowerCase().includes(lowT) && !isBrowserBar(n));
       if (!match && !lowT.includes('address') && !lowT.includes('url')) {
         match = nonPwd.find((n) => String(n.role || '').toLowerCase() === 'document' || (String(n.role || '').toLowerCase() === 'edit' && !isBrowserBar(n)));
+      }
+      if (!match) {
+        match = nonPwd.find((n) => isInputNode(n) && String(n.name || '').toLowerCase().includes(lowT));
+      }
+      if (!match) {
+        match = nonPwd.find((n) => String(n.name || '').toLowerCase().includes(lowT) && !isBrowserBar(n));
       }
       if (match) {
         await safeClickDesktopPoint(match.bounds.center_x, match.bounds.center_y);
@@ -842,10 +855,10 @@ async function safeTypeInput(payload) {
         );
       });
 
-  // Restore previous clipboard shortly after paste completes
+  // Restore previous clipboard shortly after paste completes (350ms so WinUI3 Notepad completes paste cleanly)
   if (hasClipboard) {
     try {
-      await new Promise(r => setTimeout(r, 120));
+      await new Promise(r => setTimeout(r, 350));
       clipboard.writeText(previousClipboard || '');
     } catch (e) {}
   }
@@ -1625,10 +1638,8 @@ public class WinFast {
       uint curThread = GetCurrentThreadId();
       if (fgThread != 0 && fgThread != curThread) AttachThreadInput(curThread, fgThread, true);
       ShowWindow(matched, 9);
-      keybd_event(0x12, 0, 0, UIntPtr.Zero);
       BringWindowToTop(matched);
       SetForegroundWindow(matched);
-      keybd_event(0x12, 0, 2, UIntPtr.Zero);
       if (fgThread != 0 && fgThread != curThread) AttachThreadInput(curThread, fgThread, false);
       return GetTitle(matched);
     }

@@ -77,11 +77,10 @@ DEFAULT_MODELS = {
         {"id": "qwen/qwen3-32b", "supports_tools": True, "tpm": 6000, "tpd": 500000, "cost_in": 0.0, "cost_out": 0.0},
     ],
     "gemini": [
+        {"id": "gemini-3.5-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
         {"id": "gemini-3-flash-preview", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
         {"id": "gemini-flash-latest", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
         {"id": "gemini-3.8-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
-        {"id": "gemini-3.8-flash-lite", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
-        {"id": "gemini-3.5-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
         {"id": "gemini-2.5-flash", "supports_tools": True, "tpm": 1000000, "tpd": 1500, "cost_in": 0.0, "cost_out": 0.0},
     ],
     "openrouter": [
@@ -421,7 +420,7 @@ def build_ordered_provider_chain(
     if gemini_keys and "gemini" not in disabled_set and not telemetry.is_locked_out("gemini"):
         gemini_model = os.getenv("GEMINI_MODEL", "gemini-3-flash-preview").strip()
         if telemetry.is_locked_out(f"gemini:{gemini_model}"):
-            for alt_gem in ("gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview", "gemini-2.5-flash"):
+            for alt_gem in ("gemini-3.5-flash", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3-flash-preview"):
                 if not telemetry.is_locked_out(f"gemini:{alt_gem}"):
                     gemini_model = alt_gem
                     break

@@ -329,7 +329,7 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
         _push(c)
     for c in chain:
         if (c.get("provider") or "").lower() == "gemini":
-            for sec_g in ("gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"):
+            for sec_g in ("gemini-3.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.8-flash"):
                 if not telemetry.is_locked_out(f"gemini:{sec_g}"):
                     g3 = dict(c)
                     g3["model"] = sec_g
@@ -422,12 +422,16 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
 
     client = _get_llm_http_client()
     last_err = "unknown"
+    tried_cnt = 0
     for cand in ordered:
         provider = cand.get("provider", "groq").lower()
         api_key = cand.get("api_key", "")
         mdl_name = cand.get("model", "")
         if telemetry.is_key_model_locked_out(api_key, mdl_name) or telemetry.is_locked_out(f"{provider}:{mdl_name}"):
             continue
+        tried_cnt += 1
+        if tried_cnt > 6:
+            break
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
