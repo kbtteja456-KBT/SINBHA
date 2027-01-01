@@ -1562,6 +1562,63 @@ class TestScreenIntelligenceAndCodingAssistant:
             m_res = await run_agent_loop(uid, "Open youtube on my phone, scroll down, and tell me what videos you see", [], [], db.get_user_devices(uid), db_module=db)
         assert step_tools_seen[1] is not None and "YouTube" in m_res.reply
 
+    @pytest.mark.asyncio
+    async def test_v1461_plain_reply_batched_taps_and_ranked_matching_contracts(self):
+        from app.screen_intelligence import clean_plain_reply
+        from app.android_screen_agent import _format_interactive_elements
+
+        # 1. clean_plain_reply removes markdown stars/headers/tables while keeping code & spaced math intact
+        noisy = "### Phone Screen\n* **Video Title:** *Cricket* match\n| Col1 | Col2 |\n|---|---|\n```python\nx = a * b\n```\nTotal = c * d"
+        cleaned = clean_plain_reply(noisy)
+        assert "**" not in cleaned and "###" not in cleaned and "|---|" not in cleaned
+        assert "- Video Title: Cricket match" in cleaned
+        assert "x = a * b" in cleaned and "c * d" in cleaned
+
+        # 2. _format_interactive_elements recovers child text for unnamed clickable cards
+        fmt = _format_interactive_elements([
+            {"is_clickable": True, "text": "", "bounds": {"left": 0, "top": 0, "right": 500, "bottom": 200, "center_x": 250, "center_y": 100}},
+            {"is_clickable": False, "text": "Spirit Trailer Official", "bounds": {"left": 20, "top": 20, "right": 400, "bottom": 100, "center_x": 200, "center_y": 60}},
+        ])
+        assert "[CLICK] Spirit Trailer Official (250,100)" in fmt
+
+        # 3. run_general_screen_task executes batched {"actions": [...]} in 1 LLM step
+        uid, _ = _setup_verified_user_and_devices()
+        mock_relay = MagicMock()
+        mock_relay.is_device_connected.return_value = True
+        mock_relay.active_websockets = {(uid, "android_phone_1"): MagicMock()}
+        mock_relay.get_device_supported_tools.return_value = ["open_app", "accessibility_action"]
+        mock_relay.relay_command = AsyncMock(return_value={"success": True})
+        mock_relay.wait_for_command_completion = AsyncMock(
+            return_value={"status": "succeeded", "result": {"success": True, "package": "com.google.android.calculator", "nodes": [], "visible_text": "12"}}
+        )
+        batch_plan = iter([
+            json.dumps({"actions": [
+                {"action": "tap_element", "target": "7"},
+                {"action": "tap_element", "target": "+"},
+                {"action": "tap_element", "target": "5"},
+                {"action": "tap_element", "target": "="},
+            ]}),
+            json.dumps({"action": "finished", "summary": "The calculator shows 12."}),
+        ])
+        with patch("app.screen_intelligence.call_android_action_model", new=AsyncMock(side_effect=lambda *a, **k: next(batch_plan))):
+            b_res = await run_general_screen_task(
+                user_id=uid,
+                goal="Open calculator on my phone, tap 7 then + then 5 then =, and tell me the result",
+                target_device="phone",
+                relay_manager=mock_relay,
+                db_module=db,
+            )
+        assert b_res["success"] is True and "12" in b_res["message"]
+        tap_targets = [s.get("target") for s in b_res["step_log"] if s.get("action") == "tap_element"]
+        assert tap_targets == ["7", "+", "5", "="]
+
+        # 4. Native ranked matching contracts
+        acc_kt = Path("android/app/src/main/java/com/sinbha/app/SinbhaAccessibilityService.kt").read_text(encoding="utf-8")
+        assert "fun findBestMatchingNode(" in acc_kt and "fun targetAliasesForMatch(" in acc_kt
+        sec_js = Path("electron/command_security.js").read_text(encoding="utf-8")
+        assert "procLow" in sec_js and "aliasMap" in sec_js
+
+
 
 
 

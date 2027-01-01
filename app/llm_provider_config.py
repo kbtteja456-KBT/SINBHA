@@ -376,6 +376,8 @@ def build_ordered_provider_chain(
             if is_legacy_k2 and telemetry.is_locked_out("groq2"):
                 continue
             mdl = groq_model2 if is_legacy_k2 else preferred_model
+            if telemetry.is_locked_out(f"groq:{mdl}"):
+                continue
             chain.append({
                 "provider": "groq",
                 "api_key": gkey,
@@ -399,6 +401,20 @@ def build_ordered_provider_chain(
                 "api_key": gem_key,
                 "model": gemini_model,
                 "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "supports_tools": True,
+                "reasoning_effort": None
+            })
+
+    # 3b. Optional NVIDIA NIM Pool (if NVIDIA_API_KEY env var is configured)
+    nvidia_keys = _collect_provider_keys("NVIDIA_API_KEY", "your_nvidia_api_key_here")
+    if nvidia_keys and "nvidia" not in disabled_set and not telemetry.is_locked_out("nvidia"):
+        nvidia_model = os.getenv("NVIDIA_MODEL", "meta/llama-3.3-70b-instruct").strip()
+        for nv_key in _rotate_healthy_keys("nvidia", nvidia_keys):
+            chain.append({
+                "provider": "nvidia",
+                "api_key": nv_key,
+                "model": nvidia_model,
+                "endpoint": "https://integrate.api.nvidia.com/v1/chat/completions",
                 "supports_tools": True,
                 "reasoning_effort": None
             })

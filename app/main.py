@@ -1141,7 +1141,8 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             source_device_id=payload.device_id,
         )
         if fast_res is not None:
-            fast_reply = fast_res["reply"]
+            from app.screen_intelligence import clean_plain_reply
+            fast_reply = clean_plain_reply(fast_res["reply"])
             if getattr(db, "is_sqlite", False):
                 db.save_message(user_id, "user", user_msg)
                 db.save_message(user_id, "assistant", fast_reply)
@@ -1267,7 +1268,8 @@ async def _handle_chat_message(payload: ChatRequest, request: Request, user: dic
             "error": "agent_failed"
         })
 
-    ai_reply = agent_result.reply
+    from app.screen_intelligence import clean_plain_reply
+    ai_reply = clean_plain_reply(agent_result.reply)
     if getattr(db, "is_sqlite", False):
         db.save_message(user_id, "assistant", ai_reply)
     elif background_tasks is not None:

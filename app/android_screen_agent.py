@@ -247,7 +247,17 @@ def update_screen_session(
     }
 
 
-def _format_interactive_elements(nodes: list, max_items: int = 50) -> str:
+def _format_interactive_elements(nodes: list, max_items: int = 55) -> str:
+    # Build quick bounds-to-text index so unnamed clickable cards inherit child text labels cleanly
+    text_holders = []
+    for raw in nodes or []:
+        if not isinstance(raw, dict):
+            continue
+        t_val = (raw.get("text") or raw.get("name") or raw.get("content_desc") or "").strip()
+        rb = raw.get("bounds") or {}
+        if t_val and rb.get("left") is not None and rb.get("right") is not None:
+            text_holders.append((t_val, rb))
+
     lines = []
     seen = set()
     for n in nodes or []:
@@ -261,9 +271,20 @@ def _format_interactive_elements(nodes: list, max_items: int = 50) -> str:
         txt = (n.get("text") or n.get("name") or "").strip()
         desc = (n.get("content_desc") or "").strip()
         label = txt or desc
+        b = n.get("bounds") or {}
+        if not label and is_click and b.get("left") is not None and b.get("right") is not None:
+            bl, bt, br, bb = b.get("left", 0), b.get("top", 0), b.get("right", 0), b.get("bottom", 0)
+            inner_parts = []
+            for tv, tb in text_holders:
+                cx, cy = tb.get("center_x", -1), tb.get("center_y", -1)
+                if bl <= cx <= br and bt <= cy <= bb and tv not in inner_parts:
+                    inner_parts.append(tv)
+                if len(inner_parts) >= 2:
+                    break
+            if inner_parts:
+                label = " - ".join(inner_parts)
         if not label:
             continue
-        b = n.get("bounds") or {}
         xy = f" ({b.get('center_x')},{b.get('center_y')})" if b.get("center_x") is not None else ""
         if is_edit:
             tag = "[INPUT]"
@@ -271,7 +292,7 @@ def _format_interactive_elements(nodes: list, max_items: int = 50) -> str:
             tag = "[TOGGLE ON]" if n.get("is_checked") else "[TOGGLE OFF]"
         else:
             tag = "[CLICK]"
-        entry = f"{tag} {label[:80]}{xy}"
+        entry = f"{tag} {label[:85]}{xy}"
         if entry in seen:
             continue
         seen.add(entry)
@@ -345,7 +366,9 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             "2) WAIT & REMEMBER FOR AI/WEB REPLIES: After sending a question in ChatGPT/Gemini/web, if the answer is still generating or not yet shown, call {\"action\": \"wait\", \"seconds\": 4}. Once visible, store the answer in \"remember\": \"...\" before moving on to the next sub-task.\n"
             "3) COMPLETE ALL PARTS: For multi-part goals (e.g. open app A -> send message -> open app B -> ask & wait -> open history -> switch app C & play at high volume), finish EVERY sub-task in sequence before returning finished.\n"
             "4) Never re-click the exact same element already listed in STEPS SO FAR unless UI changed. Avoid clicking browser address bars unless navigating to a URL.\n"
-            "5) Output ONLY one valid JSON object."
+            "5) BATCH SAME-SCREEN TAPS: When 2-5 buttons/fields needed next are ALL already visible on the current screen (e.g. Calculator '7', 'plus', '5', 'equals' or click input + type_text), output {\"actions\": [{\"action\": \"click_element\", \"target\": \"...\"}, ...]} in ONE JSON.\n"
+            "6) PLAIN REPLY: Keep finished summary crisp, natural plain English with ZERO asterisks (*, **) or markdown clutter.\n"
+            "7) Output ONLY one valid JSON object."
         )
     else:
         sys_msg = (
@@ -374,7 +397,9 @@ async def call_android_action_model(prompt_text: str, creds: Optional[dict], pla
             "2) WAIT & REMEMBER FOR AI/WEB REPLIES: After sending a prompt (e.g. in ChatGPT/browser), call {\"action\": \"wait\", \"seconds\": 4} until the full answer appears, save it via \"remember\": \"...\", then continue to remaining sub-tasks.\n"
             "3) COMPLETE ALL PARTS: Finish EVERY requested sub-task across apps in order before returning finished.\n"
             "4) In Settings tap 'Search settings' before typing, or scroll down to find options; verify toggles change state.\n"
-            "5) Never re-tap the exact same element listed in STEPS SO FAR unless content changed. Output ONLY one valid JSON object."
+            "5) BATCH SAME-SCREEN TAPS: When 2-5 buttons/fields needed next are ALL already visible on the current screen (e.g. Calculator '7', 'plus', '5', 'equals' or tap Search + type_text), output {\"actions\": [{\"action\": \"tap_element\", \"target\": \"7\"}, {\"action\": \"tap_element\", \"target\": \"plus\"}, ...]} in ONE JSON.\n"
+            "6) PLAIN REPLY: Keep finished summary crisp, natural plain English with ZERO asterisks (*, **) or markdown clutter.\n"
+            "7) Never re-tap the exact same element listed in STEPS SO FAR unless content changed. Output ONLY one valid JSON object."
         )
 
     client = _get_llm_http_client()

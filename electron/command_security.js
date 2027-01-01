@@ -1599,7 +1599,20 @@ public class WinFast {
       string rawT = GetTitle(h);
       if (string.IsNullOrEmpty(rawT) || IsOwn(rawT)) return true;
       string t = rawT.ToLowerInvariant();
-      if (t.Contains(hLow) || (hLow == "edge" && t.Contains("microsoft") && t.Contains("edge")) || (hLow == "chrome" && t.Contains("chrome")) || (hLow == "notepad" && t.Contains("notepad")) || ((hLow == "calc" || hLow == "calculator") && t.Contains("calculator")) || ((hLow == "explorer" || hLow == "file explorer" || hLow == "files") && (t.Contains("explorer") || t.Contains("home") || t.Contains("this pc")))) {
+      string procLow = "";
+      try {
+        uint wp = 0;
+        GetWindowThreadProcessId(h, out wp);
+        if (wp != 0) procLow = System.Diagnostics.Process.GetProcessById((int)wp).ProcessName.ToLowerInvariant();
+      } catch {}
+      if (t.Contains(hLow) ||
+          (!string.IsNullOrEmpty(procLow) && procLow.Contains(hLow)) ||
+          (hLow == "edge" && (procLow == "msedge" || (t.Contains("microsoft") && t.Contains("edge")))) ||
+          (hLow == "chrome" && (procLow == "chrome" || t.Contains("chrome"))) ||
+          (hLow == "notepad" && (procLow == "notepad" || t.Contains("notepad"))) ||
+          ((hLow == "calc" || hLow == "calculator") && (procLow == "calculatorapp" || t.Contains("calculator"))) ||
+          (hLow == "vscode" && (procLow == "code" || t.Contains("visual studio code"))) ||
+          ((hLow == "explorer" || hLow == "file explorer" || hLow == "files") && (procLow == "explorer" || t.Contains("explorer") || t.Contains("home") || t.Contains("this pc")))) {
         matched = h;
         return false;
       }
@@ -2063,6 +2076,9 @@ if ($hwnd -ne [IntPtr]::Zero) {
         $name = [WinScreen]::Clean($c.Name, 240)
         $ct = if ($c.ControlType -and $c.ControlType.ProgrammaticName) { $c.ControlType.ProgrammaticName.Replace("ControlType.", "") } else { "" }
         $isInteractive = $ct -in @("Button","Edit","CheckBox","RadioButton","ComboBox","ListItem","MenuItem","TabItem","Hyperlink","ToggleSwitch","Slider","Document")
+        if (-not $isInteractive -and $name -and [bool]$c.IsKeyboardFocusable -and $ct -in @("Text","Group","Custom","Image")) {
+          $isInteractive = $true
+        }
         $isCheckable = $false
         $isChecked = $false
         try {
@@ -2101,7 +2117,7 @@ if ($hwnd -ne [IntPtr]::Zero) {
         }
         if ($name -and $visLines.Count -lt 240) { [void]$visLines.Add($name) }
         if ($valText -and $visLines.Count -lt 240) { [void]$visLines.Add($valText) }
-        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 140) {
+        if ($isInteractive -and $cx -ge 0 -and $cy -ge 0 -and $nodes.Count -lt 160) {
           $isPwd = [bool]$c.IsPassword
           [void]$nodes.Add(@{
             name = $name
@@ -2697,9 +2713,45 @@ async function safeDesktopScreenAction(payload) {
     if (!tree.success) return tree;
     const nodes = tree.nodes || [];
     const lowTarget = target.toLowerCase();
-    let match = nodes.find((n) => String(n.name || '').trim().toLowerCase() === lowTarget && n.bounds && n.bounds.center_x > 0);
-    if (!match) {
-      match = nodes.find((n) => String(n.name || '').toLowerCase().includes(lowTarget) && n.bounds && n.bounds.center_x > 0);
+    const aliasMap = {
+      '+': ['+', 'plus', 'add'],
+      'plus': ['plus', '+'],
+      '-': ['-', 'minus', 'subtract'],
+      'minus': ['minus', '-'],
+      '=': ['=', 'equals', 'equal'],
+      'equals': ['equals', '='],
+      '*': ['*', 'multiply', 'multiply by'],
+      '×': ['×', 'multiply', 'multiply by'],
+      '/': ['/', 'divide', 'divide by'],
+      '÷': ['÷', 'divide', 'divide by'],
+      '0': ['0', 'zero'], '1': ['1', 'one'], '2': ['2', 'two'], '3': ['3', 'three'], '4': ['4', 'four'],
+      '5': ['5', 'five'], '6': ['6', 'six'], '7': ['7', 'seven'], '8': ['8', 'eight'], '9': ['9', 'nine']
+    };
+    const aliases = aliasMap[lowTarget] || [lowTarget];
+    const targetAsksUrl = lowTarget.includes('url') || lowTarget.includes('address') || lowTarget.includes('omnibox');
+    let match = null;
+    let bestScore = -1;
+    for (const n of nodes) {
+      if (!n || !n.bounds || !(n.bounds.center_x > 0 && n.bounds.center_y > 0)) continue;
+      const nName = String(n.name || '').trim().toLowerCase();
+      if (!nName) continue;
+      let score = 0;
+      for (const a of aliases) {
+        if (nName === a) score = Math.max(score, 100);
+        else if (` ${nName} `.includes(` ${a} `) || nName.startsWith(`${a} `)) score = Math.max(score, 60);
+        else if (nName.includes(a)) score = Math.max(score, 25);
+      }
+      if (score <= 0) continue;
+      if (n.is_clickable || ['Button', 'Hyperlink', 'MenuItem', 'ListItem', 'TabItem'].includes(String(n.role || ''))) {
+        score += 25;
+      }
+      if (!targetAsksUrl && (nName.includes('address and search bar') || String(n.automation_id || '').toLowerCase().includes('omnibox'))) {
+        score -= 35;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        match = n;
+      }
     }
     if (!match || !match.bounds) {
       return { success: false, error: 'ELEMENT_NOT_FOUND', message: `Element '${target}' not found in '${tree.window_title}'.` };

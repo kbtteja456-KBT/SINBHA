@@ -57,7 +57,7 @@ def _get_llm_http_client() -> httpx.AsyncClient:
     return client
 
 logger = logging.getLogger("sinbha.llm_reliability")
-APPROVED_PROVIDERS = {"groq", "gemini", "openrouter", "dev_local"}
+APPROVED_PROVIDERS = {"groq", "gemini", "openrouter", "nvidia", "dev_local"}
 
 def log_llm_reliability(
     event_type: str,
@@ -195,7 +195,7 @@ def _build_agent_system_prompt(
         f"CONTEXT: Today is {today_str}, local time {current_time_str} ({tz_label}).\n"
         f"- TIME ANCHOR: For reminders without AM/PM (e.g. 'at 9:33' or 'at 8'), anchor to {current_time_str} (evening/night means tonight PM, never morning AM).\n\n"
         "TOOLS & SAFETY RULES:\n"
-        "- Call tools whenever the user asks an action; you can call multiple tools in one turn. Always include a warm text reply alongside tool calls.\n"
+        "- Call tools whenever the user asks an action; you can call multiple tools in one turn. Always reply in clean plain text without markdown asterisks (*, **), hash headers (#), or unnecessary filler.\n"
         "- REMINDERS/ALARMS/TASKS (English, Telugu, Hinglish, etc.): ALWAYS call create_task(title, due_date). Extract a clean concise title (or 'Reminder' if no specific action given) and ALWAYS fill due_date (e.g. 'in 1 minute' for 'after 1min'). Never only reply in text without calling create_task.\n"
         "- OPENING APPS: When asked only to open/launch/switch to an app on phone or laptop, ALWAYS call open_app(name, target_device). If user asks to open a browser/Chrome and search for something (e.g. 'Open Chrome on my laptop and search for python tutorial'), open a Google search URL via open_url(url='https://www.google.com/search?q=...', target_device=...) (or open_app then screen_interact) so both steps actually complete.\n"
         "- REAL-TIME SCREEN UNDERSTANDING: When asked ANYTHING about what is currently visible on the user's phone or laptop screen ('Can you see my screen?', 'What are you seeing?', 'What is in Notepad / Chrome / Colab / VS Code?', 'Read that file/page/code', 'Tell me which command/dataset I used', 'Explain this error/problem', 'Why can't you see?'), ALWAYS call inspect_screen(question, target_device, mode, language_style) right away. NEVER say you lack a tool to inspect editors/browsers or ask the user to copy-paste when inspect_screen can capture UI + live screen vision. If inspect_screen reports a blocked .env/password/banking window, explain clearly that sensitive files are blocked for security.\n"
@@ -916,21 +916,10 @@ async def run_agent_loop(
                 error="agent_timeout",
             )
 
-        # Determine tools to pass: in step > 0 when an action tool was already executed,
-        # omit the heavy tools schema during reply synthesis to save tokens per call.
+        # Keep tools enabled on ALL steps so models with tool_calls in message history never trip Groq 400 Tool choice is none.
         fallback_candidates = _get_fallback_candidates(creds)
         current_tools = tools_list
         call_creds = {**creds, "_fast_failover": True} if fallback_candidates else creds
-        if step > 0 and tool_calls_log:
-            last_tool = tool_calls_log[-1].get("tool")
-            msg_low = f" {(user_message or '').lower()} "
-            is_multi_cmd = any(sep in msg_low for sep in (" and ", " then ", ",")) or len(msg_low) > 65
-            if (
-                not is_multi_cmd
-                and last_tool not in ("find_installed_app", "search_web", "fetch_page", "get_inbox_notifications", "list_devices", "open_app", "open_url", "open_settings")
-            ):
-                current_tools = None
-                call_creds = {**call_creds, "_synth_max_tokens": 240}
 
         # Call LLM
         llm_result = await _call_llm_with_tools(messages, current_tools, call_creds)
@@ -1356,7 +1345,10 @@ async def run_agent_loop(
                     result.get("success") is True
                     or result.get("status") in ("not_installed", "sent_not_verified", "needs_tap", "unsupported_tool", "queued")
                 )
-                and not any(sep in (user_message or "").lower() for sep in (" and ", " then ", " after "))
+                and (
+                    tool_name in ("screen_interact", "inspect_screen", "coding_assistant")
+                    or not any(sep in (user_message or "").lower() for sep in (" and ", " then ", " after "))
+                )
             ):
                 status_val = result.get("status") or ("succeeded" if result.get("success") else "failed")
                 dev_val = result.get("target_device") or args.get("target_device") or "device"

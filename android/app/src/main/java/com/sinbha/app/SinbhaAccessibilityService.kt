@@ -346,7 +346,7 @@ class SinbhaAccessibilityService : AccessibilityService() {
         showControlIndicator("Tapping '$target'...")
 
         val cleanTarget = target.trim().lowercase()
-        val matchedNode = findMatchingNode(rootNode, cleanTarget)
+        val matchedNode = findBestMatchingNode(rootNode, cleanTarget)
 
         if (matchedNode != null) {
             val clicked = performClickWithFallback(matchedNode)
@@ -369,25 +369,91 @@ class SinbhaAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findMatchingNode(node: AccessibilityNodeInfo, target: String): AccessibilityNodeInfo? {
-        val text = node.text?.toString()?.lowercase() ?: ""
-        val desc = node.contentDescription?.toString()?.lowercase() ?: ""
-        val viewId = node.viewIdResourceName?.lowercase() ?: ""
+    private fun targetAliasesForMatch(target: String): List<String> {
+        val t = target.trim().lowercase()
+        return when (t) {
+            "+" -> listOf("+", "plus", "add")
+            "plus" -> listOf("plus", "+")
+            "-" -> listOf("-", "minus", "subtract")
+            "minus" -> listOf("minus", "-")
+            "=" -> listOf("=", "equals", "equal")
+            "equals" -> listOf("equals", "=")
+            "*", "×", "x" -> listOf(t, "multiply", "times", "×")
+            "/", "÷" -> listOf(t, "divide", "÷")
+            "back", "backspace", "del" -> listOf(t, "delete", "backspace")
+            "search" -> listOf("search", "search youtube", "search or type", "find")
+            else -> listOf(t)
+        }
+    }
 
-        if (text == target || desc == target || viewId.endsWith(target)) {
-            return node
-        }
-        if (text.contains(target) || desc.contains(target)) {
-            return node
+    private fun findBestMatchingNode(root: AccessibilityNodeInfo, target: String): AccessibilityNodeInfo? {
+        val aliases = targetAliasesForMatch(target)
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val targetAsksUrlBar = target.contains("url") || target.contains("address") || target.contains("omnibox")
+
+        fun collect(node: AccessibilityNodeInfo, depth: Int) {
+            if (!node.isVisibleToUser || depth > 35) return
+            val text = node.text?.toString()?.trim()?.lowercase() ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            val viewId = node.viewIdResourceName?.lowercase() ?: ""
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val hasArea = bounds.width() > 0 && bounds.height() > 0
+
+            var matchScore = 0
+            if (hasArea) {
+                for (cand in aliases) {
+                    if (text == cand || desc == cand || viewId.endsWith("/$cand") || viewId == cand) {
+                        matchScore = maxOf(matchScore, 100)
+                    } else if (
+                        (text.isNotEmpty() && (" $text ".contains(" $cand ") || text.startsWith("$cand "))) ||
+                        (desc.isNotEmpty() && (" $desc ".contains(" $cand ") || desc.startsWith("$cand ")))
+                    ) {
+                        matchScore = maxOf(matchScore, 60)
+                    } else if (
+                        (text.isNotEmpty() && text.contains(cand)) ||
+                        (desc.isNotEmpty() && desc.contains(cand))
+                    ) {
+                        matchScore = maxOf(matchScore, 30)
+                    }
+                }
+            }
+
+            if (matchScore > 0) {
+                var clickableReachable = node.isClickable || node.isCheckable || node.isEditable
+                if (!clickableReachable) {
+                    var p = node.parent
+                    var steps = 0
+                    while (p != null && steps < 4) {
+                        if (p.isClickable) {
+                            clickableReachable = true
+                            break
+                        }
+                        p = p.parent
+                        steps++
+                    }
+                }
+                if (clickableReachable) matchScore += 35
+                if (!targetAsksUrlBar && (viewId.contains("url_bar") || viewId.contains("omnibox"))) {
+                    matchScore -= 40
+                }
+                candidates.add(Pair(matchScore, AccessibilityNodeInfo.obtain(node)))
+            }
+
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                collect(child, depth + 1)
+                child.recycle()
+            }
         }
 
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            val found = findMatchingNode(child, target)
-            if (found != null) return found
-            child.recycle()
+        collect(root, 0)
+        if (candidates.isEmpty()) return null
+        val best = candidates.maxByOrNull { it.first }
+        for (pair in candidates) {
+            if (pair !== best) pair.second.recycle()
         }
-        return null
+        return best?.second
     }
 
     private fun performClickWithFallback(node: AccessibilityNodeInfo): Boolean {

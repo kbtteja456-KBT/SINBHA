@@ -614,6 +614,8 @@ class SinbhaCompanionService : Service() {
                 if (targetPackage == null ||
                     checkPkg.equals(targetPackage, ignoreCase = true) ||
                     checkPkg.contains(targetPackage, ignoreCase = true) ||
+                    ((targetPackage.contains("files", ignoreCase = true) || targetPackage.contains("filemanager", ignoreCase = true) || targetPackage.contains("documentsui", ignoreCase = true)) &&
+                        (checkPkg.contains("files", ignoreCase = true) || checkPkg.contains("filemanager", ignoreCase = true) || checkPkg.contains("documentsui", ignoreCase = true))) ||
                     (targetPackage == "settings" && !checkPkg.equals(applicationContext.packageName, ignoreCase = true) && !checkPkg.contains("launcher", ignoreCase = true))
                 ) {
                     return true
